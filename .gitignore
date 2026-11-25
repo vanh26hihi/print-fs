@@ -1,0 +1,3 @@
+# Cấu hình riêng từng máy (thư mục BE, BE URL...), tool tự tạo khi đóng
+export-json.settings.json
+*.log
