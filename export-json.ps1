@@ -3000,7 +3000,10 @@ function Invoke-Elevated {
     $btnIisReset.Enabled = $false
     try {
         try {
-            $proc = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+            # x86 host (ISE x86): use 64-bit PowerShell, WebAdministration does not work in 32-bit
+            $psExe = Join-Path $env:windir "sysnative\WindowsPowerShell\v1.0\powershell.exe"
+            if (-not (Test-Path $psExe)) { $psExe = "powershell.exe" }
+            $proc = Start-Process $psExe -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
         } catch {
             return @("Khong chay duoc (UAC bi huy hoac khong co quyen admin): $($_.Exception.Message)")
         }

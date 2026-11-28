@@ -1184,7 +1184,10 @@ function Invoke-Elevated([string]$title, [string]$script) {
     Write-UiLog "===== $title ====="
     Set-StatusText "$title : chờ xác nhận quyền admin (UAC)..."
     try {
-        $proc = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+        # Host x86 (ISE x86): gọi PowerShell 64-bit, WebAdministration không chạy được ở 32-bit
+        $psExe = Join-Path $env:windir 'sysnative\WindowsPowerShell\v1.0\powershell.exe'
+        if (-not (Test-Path $psExe)) { $psExe = 'powershell.exe' }
+        $proc = Start-Process $psExe -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
     }
     catch {
         Write-UiLog "  Không chạy được (UAC bị huỷ hoặc không có quyền admin): $($_.Exception.Message)"
