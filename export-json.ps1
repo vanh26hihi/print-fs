@@ -2968,6 +2968,115 @@ $txtJson.WordWrap = $false
 $txtJson.Font = New-Object System.Drawing.Font("Consolas", 10, [System.Drawing.FontStyle]::Regular)
 $form.Controls.Add($txtJson)
 
+# =========================
+# Restart camera / IIS reset (need admin, UAC prompt)
+# =========================
+$global:CameraAppPool = "FS.BackEnd-Devices"
+$global:CameraPort = 8088
+
+$btnRestartCamera = New-Object System.Windows.Forms.Button
+$btnRestartCamera.Text = "Chay lai cam"
+$btnRestartCamera.Location = New-Object System.Drawing.Point(680, 535)
+$btnRestartCamera.Size = New-Object System.Drawing.Size(160, 35)
+$form.Controls.Add($btnRestartCamera)
+
+$btnIisReset = New-Object System.Windows.Forms.Button
+$btnIisReset.Text = "IIS reset"
+$btnIisReset.Location = New-Object System.Drawing.Point(850, 535)
+$btnIisReset.Size = New-Object System.Drawing.Size(160, 35)
+$form.Controls.Add($btnIisReset)
+
+# Runs $script as admin in a hidden window, waits (UI stays responsive), returns the output lines.
+function Invoke-Elevated {
+    param([string]$title, [string]$script)
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $scriptPath = Join-Path $env:TEMP "fs-tool-$stamp.ps1"
+    $logPath = Join-Path $env:TEMP "fs-tool-$stamp.log"
+    $wrapped = "& {`r`n`$ErrorActionPreference = 'Continue'`r`n$script`r`n} *>&1 | Out-File -FilePath '$logPath' -Encoding utf8"
+    [IO.File]::WriteAllText($scriptPath, $wrapped, (New-Object Text.UTF8Encoding($true)))
+
+    $oldTitle = $form.Text
+    $btnRestartCamera.Enabled = $false
+    $btnIisReset.Enabled = $false
+    try {
+        try {
+            $proc = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+        } catch {
+            return @("Khong chay duoc (UAC bi huy hoac khong co quyen admin): $($_.Exception.Message)")
+        }
+        $started = Get-Date
+        while (-not $proc.HasExited) {
+            $form.Text = "Transactions Viewer - $title dang chay... $([int]((Get-Date) - $started).TotalSeconds)s"
+            for ($i = 0; $i -lt 5; $i++) { Start-Sleep -Milliseconds 100; [System.Windows.Forms.Application]::DoEvents() }
+        }
+        $lines = @()
+        if (Test-Path $logPath) { $lines = @(Get-Content $logPath -Encoding UTF8 | Where-Object { $_.Trim() }) }
+        $lines += "Xong sau $([int]((Get-Date) - $started).TotalSeconds)s (exit $($proc.ExitCode))"
+        return $lines
+    } finally {
+        Remove-Item $scriptPath, $logPath -ErrorAction SilentlyContinue
+        $form.Text = $oldTitle
+        $btnRestartCamera.Enabled = $true
+        $btnIisReset.Enabled = $true
+    }
+}
+
+function Show-ElevatedResult {
+    param([string]$title, [string[]]$lines)
+    $text = "===== $title $(Get-Date -Format 'HH:mm:ss') =====`r`n" + ($lines -join "`r`n")
+    $txtJson.Text = $text
+    Write-ApiLog $text
+    [System.Windows.Forms.MessageBox]::Show(($lines | Select-Object -Last 12) -join "`n", $title) | Out-Null
+}
+
+$btnRestartCamera.Add_Click({
+    $pool = $global:CameraAppPool; $port = $global:CameraPort
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+        "Chay lai may anh?`n`n- Dung app pool $pool (BE may anh, cong $port) va cac tien trinh EOS/Canon`n- Tat roi bat lai USB may anh Canon`n- Bat lai app pool va kiem tra BE thay cam`n`nKhach dang chup se bi ngat. Can quyen admin (hien hop UAC).",
+        "Chay lai cam", "YesNo", "Warning", "Button2")
+    if ($answer -ne "Yes") { return }
+    $script = @"
+Import-Module WebAdministration
+`$pool = '$pool'; `$p = $port
+foreach (`$a in 'stopliveview', 'closesession') { try { Invoke-RestMethod "http://localhost:`$p/api/canon/`$a" -TimeoutSec 5 | Out-Null; Write-Host "Goi `${a}: OK" } catch { Write-Host "Goi `${a}: bo qua (`$(`$_.Exception.Message))" } }
+Stop-WebAppPool -Name `$pool -ErrorAction SilentlyContinue
+Write-Host "Da dung app pool `$pool"
+Start-Sleep 3
+Get-CimInstance Win32_Process -Filter "Name='w3wp.exe'" | Where-Object { `$_.CommandLine -match "-ap ```"`$pool```"" } | ForEach-Object { Stop-Process -Id `$_.ProcessId -Force; Write-Host "Kill w3wp `$(`$_.ProcessId)" }
+Get-Process | Where-Object { `$_.Name -match 'EOS|Canon' } | ForEach-Object { Stop-Process -Id `$_.Id -Force -ErrorAction SilentlyContinue; Write-Host "Kill `$(`$_.Name)" }
+`$devices = @(Get-PnpDevice -PresentOnly | Where-Object { `$_.FriendlyName -match 'Canon|EOS' })
+if (`$devices.Count -eq 0) { Write-Host 'Khong thay thiet bi USB Canon/EOS nao (cam chua cam hoac chua bat?)' }
+foreach (`$d in `$devices) {
+    Disable-PnpDevice -InstanceId `$d.InstanceId -Confirm:`$false -ErrorAction SilentlyContinue
+    Start-Sleep 2
+    Enable-PnpDevice -InstanceId `$d.InstanceId -Confirm:`$false -ErrorAction SilentlyContinue
+    Write-Host "Reset USB: `$(`$d.FriendlyName)"
+}
+Start-Sleep 3
+Start-WebAppPool -Name `$pool
+Write-Host "Da bat lai app pool `$pool"
+Start-Sleep 2
+try { `$r = Invoke-RestMethod "http://localhost:`$p/api/canon/getlist" -TimeoutSec 20; Write-Host "OK - camera: `$(`$r.response.data[0].DeviceName)" }
+catch { Write-Host "BE chua thay camera: `$(`$_.Exception.Message)" }
+"@
+    $lines = Invoke-Elevated -title "Chay lai cam" -script $script
+    Show-ElevatedResult -title "Chay lai cam" -lines $lines
+})
+
+$btnIisReset.Add_Click({
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+        "Chay iisreset?`n`nTat ca website IIS (BE anh, BE may anh cong $global:CameraPort...) dung vai giay roi chay lai. Khach dang chup / in se bi ngat. Can quyen admin (hien hop UAC).",
+        "IIS reset", "YesNo", "Warning", "Button2")
+    if ($answer -ne "Yes") { return }
+    $lines = @(Invoke-Elevated -title "IIS reset" -script "iisreset /restart")
+    $form.Text = "Transactions Viewer - dang goi thu BE sau iisreset..."
+    [System.Windows.Forms.Application]::DoEvents()
+    try { $r = Invoke-WebRequest "http://localhost:$global:CameraPort" -UseBasicParsing -TimeoutSec 60; $lines += "localhost:$global:CameraPort -> $($r.StatusCode)" }
+    catch { $lines += "localhost:$global:CameraPort -> $($_.Exception.Message)" }
+    $form.Text = "Transactions Viewer"
+    Show-ElevatedResult -title "IIS reset" -lines $lines
+})
+
 $btnViewImage.Add_Click({
     if ($listView.SelectedItems.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show("Please select a transaction first!", "Missing data")
