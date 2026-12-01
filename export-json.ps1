@@ -250,7 +250,9 @@ function New-ExtPrintBitmap {
     )
 
     # zoom > 1: enlarge around the center and cut the edges (removes white / thin borders of the photo)
-    if ($zoom -lt 1.0) { $zoom = 1.0 }
+    # zoom < 1: shrink the whole result to the center with a white margin (safe margin when the printer cuts edges)
+    $shrink = 1.0
+    if ($zoom -lt 1.0) { $shrink = [Math]::Max(0.5, $zoom); $zoom = 1.0 }
     $photo = New-Object System.Drawing.Bitmap($source)
     if ($autoRotate -and (($photo.Width -gt $photo.Height) -ne ($width -gt $height)) -and $photo.Width -ne $photo.Height) {
         $photo.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
@@ -284,6 +286,10 @@ function New-ExtPrintBitmap {
         $dstW = $dstW * $zoom; $dstH = $dstH * $zoom
         $srcRect = New-Object System.Drawing.RectangleF(0, 0, $photo.Width, $photo.Height)
         $dstRect = New-Object System.Drawing.RectangleF((($width - $dstW) / 2), (($height - $dstH) / 2), $dstW, $dstH)
+    }
+    if ($shrink -lt 1.0) {
+        $sw = $dstRect.Width * $shrink; $sh = $dstRect.Height * $shrink
+        $dstRect = New-Object System.Drawing.RectangleF(($dstRect.X + ($dstRect.Width - $sw) / 2), ($dstRect.Y + ($dstRect.Height - $sh) / 2), $sw, $sh)
     }
     # TileFlipXY: no light half-pixel line at the edges when scaling (bicubic samples outside the photo otherwise)
     $attributes = New-Object System.Drawing.Imaging.ImageAttributes
@@ -451,7 +457,7 @@ function Show-ExternalPrintDialog {
     $numZoom = New-Object System.Windows.Forms.NumericUpDown
     $numZoom.Location = New-Object System.Drawing.Point(($x + 360), 352)
     $numZoom.Size = New-Object System.Drawing.Size(60, 28)
-    $numZoom.Minimum = 100
+    $numZoom.Minimum = 90
     $numZoom.Maximum = 130
     $numZoom.Increment = 1
     $numZoom.Value = 100
@@ -464,7 +470,7 @@ function Show-ExternalPrintDialog {
     $dlg.Controls.Add($lblZoomPct)
 
     $toolTipExt = New-Object System.Windows.Forms.ToolTip
-    $toolTipExt.SetToolTip($numZoom, "Anh co vien trang / vien mong o mep: tang 2-5% de phong to tu tam va cat mat vien khi in.")
+    $toolTipExt.SetToolTip($numZoom, "Tren 100%: phong to tu tam, cat mat vien trang / vien mong o mep anh.`nDuoi 100%: thu nho vao giua, chua le trang (khi may in cat lem mep).`nLuu y: BE luon thu them con 97% khi in (khong doi duoc tu tool).")
 
     $lblCopies = New-Object System.Windows.Forms.Label
     $lblCopies.Text = "So ban in:"
@@ -609,7 +615,8 @@ function Show-ExternalPrintDialog {
         $lines = @()
         $lines += "Kho      : $(if ($rb2x6.Checked) { '2x6' } else { '4x6' })"
         $lines += "Layout   : $(if ($null -ne $layout) { "$($layout.Code) (id $($layout.Id))" } else { 'CHUA CO layout cho kho nay trong DB' })"
-        $lines += "Phong to : $([int]$numZoom.Value)%$(if ($numZoom.Value -gt 100) { ' (mep anh bi cat bot)' })"
+        $lines += "Phong to : $([int]$numZoom.Value)%$(if ($numZoom.Value -gt 100) { ' (mep anh bi cat bot)' } elseif ($numZoom.Value -lt 100) { ' (thu nho, chua le trang)' })"
+        $lines += "Luu y    : BE luon ve anh vao khung 97% to giay (4x6 doc, 2x6), tool khong doi duoc"
         $lines += "File in  : $($size[0])x$($size[1]) -> $global:ExtPrintRoot\ext-print-<gio>\ext-print-<gio>_QR.png"
         $lines += ""
         $lines += "POST http://localhost:8088/api/print/printimage"
