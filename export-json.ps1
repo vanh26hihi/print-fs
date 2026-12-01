@@ -466,6 +466,44 @@ function Send-ToProcessImageAPI {
         -apiName "ProcessImage"
 }
 
+# Normal (non-selfbooth) transaction: show the photos chosen for the frame first (same picker as
+# selfbooth, 1 frame), let the user check / change / rotate / flip, then send ProcessImage.
+function Start-ProcessImageWithPreview {
+    param(
+        [string]$transactionId
+    )
+
+    $json = Get-TransactionJson -transactionId $transactionId -apiName "ProcessImage"
+    if (-not $json) {
+        [System.Windows.Forms.MessageBox]::Show("Transaction not found for ProcessImage!", "Error")
+        return
+    }
+
+    $body = $json | ConvertFrom-Json
+    $detail = [pscustomobject]@{
+        frameId = $body.frameId
+        LayoutId = $body.layoutId
+        themeDetailId = $body.themeDetailId
+        listImages = @($body.listImages)
+    }
+    $pickerBody = [pscustomobject]@{
+        listImages = @($body.listImages)
+        photoPackageDetails = @($detail)
+    }
+
+    $picked = Show-PhotoPickerPopup -transactionId $transactionId -json ($pickerBody | ConvertTo-Json -Depth 20) -applyText "T$([char]0x1EA1)o $([char]0x1EA3)nh"
+    if (-not $picked) {
+        return
+    }
+
+    $body.listImages = @(($picked | ConvertFrom-Json).listImages)
+    Send-ToProcessAPI `
+        -transactionId $transactionId `
+        -apiUrl "http://localhost:8088/api/file/processimage" `
+        -apiName "ProcessImage" `
+        -requestJson ($body | ConvertTo-Json -Depth 20)
+}
+
 function Send-ToProcessVideoAPI {
     param(
         [string]$transactionId
@@ -3146,7 +3184,7 @@ $btnProcessImage.Add_Click({
         return
     }
 
-    Send-ToProcessImageAPI -transactionId $transactionId
+    Start-ProcessImageWithPreview -transactionId $transactionId
 })
 
 $btnProcessVideo.Add_Click({
