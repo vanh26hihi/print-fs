@@ -245,9 +245,12 @@ function New-ExtPrintBitmap {
         [int]$width,
         [int]$height,
         [bool]$crop,
-        [bool]$autoRotate
+        [bool]$autoRotate,
+        [double]$zoom = 1.0
     )
 
+    # zoom > 1: enlarge around the center and cut the edges (removes white / thin borders of the photo)
+    if ($zoom -lt 1.0) { $zoom = 1.0 }
     $photo = New-Object System.Drawing.Bitmap($source)
     if ($autoRotate -and (($photo.Width -gt $photo.Height) -ne ($width -gt $height)) -and $photo.Width -ne $photo.Height) {
         $photo.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
@@ -269,6 +272,7 @@ function New-ExtPrintBitmap {
         } else {
             $srcW = $photo.Width; $srcH = $srcW / $dstRatio
         }
+        $srcW = $srcW / $zoom; $srcH = $srcH / $zoom
         $srcRect = New-Object System.Drawing.RectangleF((($photo.Width - $srcW) / 2), (($photo.Height - $srcH) / 2), $srcW, $srcH)
         $dstRect = New-Object System.Drawing.RectangleF(0, 0, $width, $height)
     } else {
@@ -277,10 +281,16 @@ function New-ExtPrintBitmap {
         } else {
             $dstH = $height; $dstW = $height * $srcRatio
         }
+        $dstW = $dstW * $zoom; $dstH = $dstH * $zoom
         $srcRect = New-Object System.Drawing.RectangleF(0, 0, $photo.Width, $photo.Height)
         $dstRect = New-Object System.Drawing.RectangleF((($width - $dstW) / 2), (($height - $dstH) / 2), $dstW, $dstH)
     }
-    $g.DrawImage($photo, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+    # TileFlipXY: no light half-pixel line at the edges when scaling (bicubic samples outside the photo otherwise)
+    $attributes = New-Object System.Drawing.Imaging.ImageAttributes
+    $attributes.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
+    $dst = New-Object System.Drawing.Rectangle([int][Math]::Round($dstRect.X), [int][Math]::Round($dstRect.Y), [int][Math]::Round($dstRect.Width), [int][Math]::Round($dstRect.Height))
+    $g.DrawImage($photo, $dst, [float]$srcRect.X, [float]$srcRect.Y, [float]$srcRect.Width, [float]$srcRect.Height, [System.Drawing.GraphicsUnit]::Pixel, $attributes)
+    $attributes.Dispose()
     $g.Dispose()
     $photo.Dispose()
     return $canvas
@@ -428,9 +438,33 @@ function Show-ExternalPrintDialog {
     $chkRotate = New-Object System.Windows.Forms.CheckBox
     $chkRotate.Text = "Tu xoay anh cho cung chieu layout"
     $chkRotate.Location = New-Object System.Drawing.Point($x, 352)
-    $chkRotate.Size = New-Object System.Drawing.Size(300, 26)
+    $chkRotate.Size = New-Object System.Drawing.Size(270, 26)
     $chkRotate.Checked = $true
     $dlg.Controls.Add($chkRotate)
+
+    $lblZoom = New-Object System.Windows.Forms.Label
+    $lblZoom.Text = "Phong to:"
+    $lblZoom.Location = New-Object System.Drawing.Point(($x + 285), 355)
+    $lblZoom.AutoSize = $true
+    $dlg.Controls.Add($lblZoom)
+
+    $numZoom = New-Object System.Windows.Forms.NumericUpDown
+    $numZoom.Location = New-Object System.Drawing.Point(($x + 360), 352)
+    $numZoom.Size = New-Object System.Drawing.Size(60, 28)
+    $numZoom.Minimum = 100
+    $numZoom.Maximum = 130
+    $numZoom.Increment = 1
+    $numZoom.Value = 100
+    $dlg.Controls.Add($numZoom)
+
+    $lblZoomPct = New-Object System.Windows.Forms.Label
+    $lblZoomPct.Text = "%"
+    $lblZoomPct.Location = New-Object System.Drawing.Point(($x + 422), 355)
+    $lblZoomPct.AutoSize = $true
+    $dlg.Controls.Add($lblZoomPct)
+
+    $toolTipExt = New-Object System.Windows.Forms.ToolTip
+    $toolTipExt.SetToolTip($numZoom, "Anh co vien trang / vien mong o mep: tang 2-5% de phong to tu tam va cat mat vien khi in.")
 
     $lblCopies = New-Object System.Windows.Forms.Label
     $lblCopies.Text = "So ban in:"
@@ -501,7 +535,7 @@ function Show-ExternalPrintDialog {
                 $result += $null
                 continue
             }
-            $result += New-ExtPrintBitmap -source $slot.Image -width $size[0] -height $size[1] -crop $rbCrop.Checked -autoRotate $chkRotate.Checked
+            $result += New-ExtPrintBitmap -source $slot.Image -width $size[0] -height $size[1] -crop $rbCrop.Checked -autoRotate $chkRotate.Checked -zoom ([double]$numZoom.Value / 100.0)
         }
         return ,$result
     }
@@ -575,6 +609,7 @@ function Show-ExternalPrintDialog {
         $lines = @()
         $lines += "Kho      : $(if ($rb2x6.Checked) { '2x6' } else { '4x6' })"
         $lines += "Layout   : $(if ($null -ne $layout) { "$($layout.Code) (id $($layout.Id))" } else { 'CHUA CO layout cho kho nay trong DB' })"
+        $lines += "Phong to : $([int]$numZoom.Value)%$(if ($numZoom.Value -gt 100) { ' (mep anh bi cat bot)' })"
         $lines += "File in  : $($size[0])x$($size[1]) -> $global:ExtPrintRoot\ext-print-<gio>\ext-print-<gio>_QR.png"
         $lines += ""
         $lines += "POST http://localhost:8088/api/print/printimage"
@@ -716,6 +751,7 @@ function Show-ExternalPrintDialog {
     $rbCrop.Add_CheckedChanged({ if ($rbCrop.Checked) { Update-ExtPreview } })
     $rbFit.Add_CheckedChanged({ if ($rbFit.Checked) { Update-ExtPreview } })
     $chkRotate.Add_CheckedChanged({ Update-ExtPreview })
+    $numZoom.Add_ValueChanged({ Update-ExtPreview; Update-ExtInfo })
     $numCopies.Add_ValueChanged({ Update-ExtInfo })
     $chkMatte.Add_CheckedChanged({ Update-ExtInfo })
 
