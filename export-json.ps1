@@ -184,47 +184,13 @@ function Send-ToPrintAPI {
 }
 
 # =========================
-# Print 2x6 / 4x6 through BE (api/print/printimage)
-# BE picks paper + printer from the layout: FrameId 1 = 2x6 (2 strips on 1 sheet, cut), FrameId 2 = 4x6.
-# The printed file is the image already generated: {id}_QR.png (output 1) or {id}_n_QR.png (output n).
+# Print an outside image (2x6 / 4x6) through BE (api/print/printimage)
+# BE only prints {FolderImage}/{transactionId}/{transactionId}_QR.png (strip 2 of a 2x6 sheet: {id}_2_QR.png)
+# and picks paper + printer from the layout (FrameId 1 = 2x6 cut in 2, FrameId 2 = 4x6, Code = portrait / landscape).
+# So the tool draws the image to the layout size, saves it as ext-print-{time}\ext-print-{time}_QR.png
+# (no DB row, BE print does not touch the DB) and sends that id.
 # =========================
-function Get-PrintOutputs {
-    param([string]$transactionId)
-
-    $outputs = @()
-    $folder = "D:\Work\PhotoBooth\Image\$transactionId"
-    if (-not (Test-Path $folder)) {
-        return @()
-    }
-    $pattern = "^" + [regex]::Escape($transactionId) + "(?:_(\d+))?_QR\.png$"
-    foreach ($file in Get-ChildItem -Path $folder -Filter "*_QR.png" -File) {
-        $match = [regex]::Match($file.Name, $pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        if (-not $match.Success) {
-            continue
-        }
-        $w = 0; $h = 0
-        try {
-            $stream = [System.IO.File]::OpenRead($file.FullName)
-            try {
-                $img = [System.Drawing.Image]::FromStream($stream, $false, $false)
-                $w = $img.Width; $h = $img.Height
-                $img.Dispose()
-            } finally {
-                $stream.Close()
-            }
-        } catch {
-        }
-        $outputs += [pscustomobject]@{
-            OutputIndex = if ($match.Groups[1].Success) { [int]$match.Groups[1].Value } else { 1 }
-            Name = $file.Name
-            Path = $file.FullName
-            Width = $w
-            Height = $h
-            Is2x6 = ($w -gt 0 -and $h -gt 0 -and ([Math]::Min($w, $h) / [double][Math]::Max($w, $h)) -lt 0.45)
-        }
-    }
-    return @($outputs | Sort-Object OutputIndex)
-}
+$global:ExtPrintRoot = "D:\Work\PhotoBooth\Image"
 
 function Get-PrintLayouts {
     param([int]$frameId)
@@ -246,125 +212,234 @@ function Get-PrintLayouts {
     return $layouts
 }
 
-function Get-TransactionLayoutFrame {
-    param([string]$transactionId)
+function Get-ImageFromFileUnlocked {
+    param([string]$path)
 
-    $cmd = $global:SQLiteConnection.CreateCommand()
-    $cmd.CommandText = "SELECT t.LayoutId, l.FrameId FROM Transactions t LEFT JOIN Layouts l ON l.Id = t.LayoutId WHERE t.Id = @id LIMIT 1"
-    $cmd.Parameters.Add((New-Object System.Data.SQLite.SQLiteParameter("@id", $transactionId))) | Out-Null
-    $reader = $cmd.ExecuteReader()
-    $result = @{ LayoutId = 0; FrameId = 0 }
-    if ($reader.Read()) {
-        if ($reader["LayoutId"] -ne [DBNull]::Value) { $result.LayoutId = [int64]$reader["LayoutId"] }
-        if ($reader["FrameId"] -ne [DBNull]::Value) { $result.FrameId = [int]$reader["FrameId"] }
-    }
-    $reader.Close()
-    return $result
+    $bytes = [System.IO.File]::ReadAllBytes($path)
+    $stream = New-Object System.IO.MemoryStream(, $bytes)
+    $img = [System.Drawing.Image]::FromStream($stream)
+    $bitmap = New-Object System.Drawing.Bitmap($img)
+    $img.Dispose()
+    $stream.Dispose()
+    return $bitmap
 }
 
-function Show-PrintSizeDialog {
+# Size of the print file for a layout; layouts without size: 300 dpi 2x6 / 4x6
+function Get-ExtPrintCanvasSize {
+    param($layout, [bool]$is2x6, [bool]$landscape)
+
+    if ($null -ne $layout -and $layout.Width -gt 0 -and $layout.Height -gt 0) {
+        return @($layout.Width, $layout.Height)
+    }
+    if ($is2x6) {
+        if ($landscape) { return @(1800, 600) } else { return @(600, 1800) }
+    }
+    if ($landscape) { return @(1800, 1200) } else { return @(1200, 1800) }
+}
+
+# Draw the photo on a canvas of the print size: crop to fill, or fit with white border; rotate 90 when the
+# photo and the canvas have different orientations (autoRotate).
+function New-ExtPrintBitmap {
     param(
-        [string]$transactionId,
-        [int]$defaultCopies = 1
+        $source,
+        [int]$width,
+        [int]$height,
+        [bool]$crop,
+        [bool]$autoRotate
     )
 
-    $outputs = @(Get-PrintOutputs -transactionId $transactionId)
-    if ($outputs.Count -eq 0) {
-        [System.Windows.Forms.MessageBox]::Show("Chua co anh da gen ({0}_QR.png) trong D:\Work\PhotoBooth\Image\{0}.`nBam Process Image de gen anh truoc." -f $transactionId, "In 2x6 / 4x6") | Out-Null
-        return
+    $photo = New-Object System.Drawing.Bitmap($source)
+    if ($autoRotate -and (($photo.Width -gt $photo.Height) -ne ($width -gt $height)) -and $photo.Width -ne $photo.Height) {
+        $photo.RotateFlip([System.Drawing.RotateFlipType]::Rotate90FlipNone)
     }
-    $txLayout = Get-TransactionLayoutFrame -transactionId $transactionId
 
-    $state = @{ Layouts = @(); Updating = $false }
+    $canvas = New-Object System.Drawing.Bitmap($width, $height)
+    $canvas.SetResolution(300, 300)
+    $g = [System.Drawing.Graphics]::FromImage($canvas)
+    $g.Clear([System.Drawing.Color]::White)
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+
+    $dstRatio = $width / [double]$height
+    $srcRatio = $photo.Width / [double]$photo.Height
+    if ($crop) {
+        if ($srcRatio -gt $dstRatio) {
+            $srcH = $photo.Height; $srcW = $srcH * $dstRatio
+        } else {
+            $srcW = $photo.Width; $srcH = $srcW / $dstRatio
+        }
+        $srcRect = New-Object System.Drawing.RectangleF((($photo.Width - $srcW) / 2), (($photo.Height - $srcH) / 2), $srcW, $srcH)
+        $dstRect = New-Object System.Drawing.RectangleF(0, 0, $width, $height)
+    } else {
+        if ($srcRatio -gt $dstRatio) {
+            $dstW = $width; $dstH = $width / $srcRatio
+        } else {
+            $dstH = $height; $dstW = $height * $srcRatio
+        }
+        $srcRect = New-Object System.Drawing.RectangleF(0, 0, $photo.Width, $photo.Height)
+        $dstRect = New-Object System.Drawing.RectangleF((($width - $dstW) / 2), (($height - $dstH) / 2), $dstW, $dstH)
+    }
+    $g.DrawImage($photo, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+    $g.Dispose()
+    $photo.Dispose()
+    return $canvas
+}
+
+# Remove ext-print folders older than 3 days (only the ones this tool created)
+function Clear-OldExtPrints {
+    try {
+        Get-ChildItem -Path $global:ExtPrintRoot -Directory -Filter "ext-print-*" -ErrorAction Stop |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-3) } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    } catch {
+    }
+}
+
+function Show-ExternalPrintDialog {
+    param([int]$defaultCopies = 1)
+
+    $imageExt = @(".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff")
+    $state = @{
+        Slots = @($null, $null)     # @{ Path; Image } for left (or 4x6) and right strip
+        Layouts = @()
+        Updating = $false
+    }
 
     $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text = "In 2x6 / 4x6 qua BE - $transactionId"
-    $dlg.Size = New-Object System.Drawing.Size(940, 640)
+    $dlg.Text = "In anh ngoai 2x6 / 4x6 qua BE"
+    $dlg.Size = New-Object System.Drawing.Size(1000, 700)
     $dlg.StartPosition = "CenterParent"
     $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 10)
     $dlg.FormBorderStyle = "FixedDialog"
     $dlg.MaximizeBox = $false
     $dlg.ShowInTaskbar = $false
+    $dlg.KeyPreview = $true
+    $dlg.AllowDrop = $true
 
     $preview = New-Object System.Windows.Forms.PictureBox
     $preview.Location = New-Object System.Drawing.Point(15, 15)
-    $preview.Size = New-Object System.Drawing.Size(360, 520)
+    $preview.Size = New-Object System.Drawing.Size(400, 590)
     $preview.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
-    $preview.BackColor = [System.Drawing.Color]::FromArgb(235, 235, 235)
+    $preview.BackColor = [System.Drawing.Color]::FromArgb(210, 210, 210)
     $preview.BorderStyle = "FixedSingle"
+    $preview.AllowDrop = $true
     $dlg.Controls.Add($preview)
 
-    $x = 395
-    $lblOut = New-Object System.Windows.Forms.Label
-    $lblOut.Text = "Anh in (da gen):"
-    $lblOut.Location = New-Object System.Drawing.Point($x, 18)
-    $lblOut.AutoSize = $true
-    $dlg.Controls.Add($lblOut)
+    $lblPreview = New-Object System.Windows.Forms.Label
+    $lblPreview.Location = New-Object System.Drawing.Point(15, 610)
+    $lblPreview.Size = New-Object System.Drawing.Size(400, 40)
+    $lblPreview.ForeColor = [System.Drawing.Color]::DimGray
+    $dlg.Controls.Add($lblPreview)
 
-    $cboOutput = New-Object System.Windows.Forms.ComboBox
-    $cboOutput.DropDownStyle = "DropDownList"
-    $cboOutput.Location = New-Object System.Drawing.Point($x, 42)
-    $cboOutput.Size = New-Object System.Drawing.Size(510, 28)
-    foreach ($o in $outputs) {
-        [void]$cboOutput.Items.Add("Khung $($o.OutputIndex) - $($o.Name) ($($o.Width)x$($o.Height))")
-    }
-    $dlg.Controls.Add($cboOutput)
-
+    $x = 435
     $lblSize = New-Object System.Windows.Forms.Label
     $lblSize.Text = "Kho in:"
-    $lblSize.Location = New-Object System.Drawing.Point($x, 85)
+    $lblSize.Location = New-Object System.Drawing.Point($x, 18)
     $lblSize.AutoSize = $true
     $dlg.Controls.Add($lblSize)
 
+    # Each radio group in its own panel (radios with the same parent are one group)
+    $pnlSize = New-Object System.Windows.Forms.Panel
+    $pnlSize.Location = New-Object System.Drawing.Point(($x + 70), 13)
+    $pnlSize.Size = New-Object System.Drawing.Size(380, 30)
+    $dlg.Controls.Add($pnlSize)
+
     $rb2x6 = New-Object System.Windows.Forms.RadioButton
     $rb2x6.Text = "2x6 (2 dai / to, cat doi)"
-    $rb2x6.Location = New-Object System.Drawing.Point(($x + 70), 82)
+    $rb2x6.Location = New-Object System.Drawing.Point(0, 2)
     $rb2x6.Size = New-Object System.Drawing.Size(210, 26)
-    $dlg.Controls.Add($rb2x6)
+    $pnlSize.Controls.Add($rb2x6)
 
     $rb4x6 = New-Object System.Windows.Forms.RadioButton
     $rb4x6.Text = "4x6"
-    $rb4x6.Location = New-Object System.Drawing.Point(($x + 290), 82)
+    $rb4x6.Location = New-Object System.Drawing.Point(220, 2)
     $rb4x6.Size = New-Object System.Drawing.Size(80, 26)
-    $dlg.Controls.Add($rb4x6)
+    $pnlSize.Controls.Add($rb4x6)
+
+    # Drop zones: slot 0 = photo (4x6) / left strip (2x6), slot 1 = right strip (2x6)
+    $zones = @()
+    $zoneButtons = @()
+    for ($s = 0; $s -lt 2; $s++) {
+        $zone = New-Object System.Windows.Forms.Label
+        $zone.Location = New-Object System.Drawing.Point($x, (55 + 95 * $s))
+        $zone.Size = New-Object System.Drawing.Size(390, 85)
+        $zone.BorderStyle = "FixedSingle"
+        $zone.BackColor = [System.Drawing.Color]::FromArgb(245, 248, 255)
+        $zone.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+        $zone.AllowDrop = $true
+        $zone.Tag = $s
+        $zone.Cursor = [System.Windows.Forms.Cursors]::Hand
+        $dlg.Controls.Add($zone)
+        $zones += $zone
+
+        $btnPick = New-Object System.Windows.Forms.Button
+        $btnPick.Text = "Chon anh..."
+        $btnPick.Location = New-Object System.Drawing.Point(($x + 400), (55 + 95 * $s))
+        $btnPick.Size = New-Object System.Drawing.Size(130, 40)
+        $btnPick.Tag = $s
+        $dlg.Controls.Add($btnPick)
+
+        $btnClear = New-Object System.Windows.Forms.Button
+        $btnClear.Text = "Bo anh"
+        $btnClear.Location = New-Object System.Drawing.Point(($x + 400), (100 + 95 * $s))
+        $btnClear.Size = New-Object System.Drawing.Size(130, 40)
+        $btnClear.Tag = $s
+        $dlg.Controls.Add($btnClear)
+        $zoneButtons += ,@($btnPick, $btnClear)
+    }
 
     $lblLayout = New-Object System.Windows.Forms.Label
     $lblLayout.Text = "Layout gui cho BE (quyet dinh kho giay, doc / ngang):"
-    $lblLayout.Location = New-Object System.Drawing.Point($x, 122)
+    $lblLayout.Location = New-Object System.Drawing.Point($x, 252)
     $lblLayout.AutoSize = $true
     $dlg.Controls.Add($lblLayout)
 
     $cboLayout = New-Object System.Windows.Forms.ComboBox
     $cboLayout.DropDownStyle = "DropDownList"
-    $cboLayout.Location = New-Object System.Drawing.Point($x, 146)
-    $cboLayout.Size = New-Object System.Drawing.Size(510, 28)
+    $cboLayout.Location = New-Object System.Drawing.Point($x, 276)
+    $cboLayout.Size = New-Object System.Drawing.Size(530, 28)
     $dlg.Controls.Add($cboLayout)
 
-    $lblPair = New-Object System.Windows.Forms.Label
-    $lblPair.Text = "Dai ben phai (chi 2x6):"
-    $lblPair.Location = New-Object System.Drawing.Point($x, 190)
-    $lblPair.AutoSize = $true
-    $dlg.Controls.Add($lblPair)
+    $lblFit = New-Object System.Windows.Forms.Label
+    $lblFit.Text = "Dat anh:"
+    $lblFit.Location = New-Object System.Drawing.Point($x, 322)
+    $lblFit.AutoSize = $true
+    $dlg.Controls.Add($lblFit)
 
-    $cboPair = New-Object System.Windows.Forms.ComboBox
-    $cboPair.DropDownStyle = "DropDownList"
-    $cboPair.Location = New-Object System.Drawing.Point($x, 214)
-    $cboPair.Size = New-Object System.Drawing.Size(510, 28)
-    [void]$cboPair.Items.Add("Giong dai ben trai (in 2 dai cung 1 anh)")
-    foreach ($o in $outputs) {
-        [void]$cboPair.Items.Add("Khung $($o.OutputIndex) - $($o.Name)")
-    }
-    $cboPair.SelectedIndex = 0
-    $dlg.Controls.Add($cboPair)
+    $pnlFit = New-Object System.Windows.Forms.Panel
+    $pnlFit.Location = New-Object System.Drawing.Point(($x + 70), 317)
+    $pnlFit.Size = New-Object System.Drawing.Size(400, 30)
+    $dlg.Controls.Add($pnlFit)
+
+    $rbCrop = New-Object System.Windows.Forms.RadioButton
+    $rbCrop.Text = "Cat cho vua kho"
+    $rbCrop.Location = New-Object System.Drawing.Point(0, 2)
+    $rbCrop.Size = New-Object System.Drawing.Size(150, 26)
+    $rbCrop.Checked = $true
+    $pnlFit.Controls.Add($rbCrop)
+
+    $rbFit = New-Object System.Windows.Forms.RadioButton
+    $rbFit.Text = "Giu ca anh (vien trang)"
+    $rbFit.Location = New-Object System.Drawing.Point(155, 2)
+    $rbFit.Size = New-Object System.Drawing.Size(200, 26)
+    $pnlFit.Controls.Add($rbFit)
+
+    $chkRotate = New-Object System.Windows.Forms.CheckBox
+    $chkRotate.Text = "Tu xoay anh cho cung chieu layout"
+    $chkRotate.Location = New-Object System.Drawing.Point($x, 352)
+    $chkRotate.Size = New-Object System.Drawing.Size(300, 26)
+    $chkRotate.Checked = $true
+    $dlg.Controls.Add($chkRotate)
 
     $lblCopies = New-Object System.Windows.Forms.Label
     $lblCopies.Text = "So ban in:"
-    $lblCopies.Location = New-Object System.Drawing.Point($x, 262)
+    $lblCopies.Location = New-Object System.Drawing.Point($x, 392)
     $lblCopies.AutoSize = $true
     $dlg.Controls.Add($lblCopies)
 
     $numCopies = New-Object System.Windows.Forms.NumericUpDown
-    $numCopies.Location = New-Object System.Drawing.Point(($x + 90), 259)
+    $numCopies.Location = New-Object System.Drawing.Point(($x + 90), 389)
     $numCopies.Size = New-Object System.Drawing.Size(70, 28)
     $numCopies.Minimum = 1
     $numCopies.Maximum = 50
@@ -373,13 +448,13 @@ function Show-PrintSizeDialog {
 
     $chkMatte = New-Object System.Windows.Forms.CheckBox
     $chkMatte.Text = "In mo (matte, chi may DS-RX1)"
-    $chkMatte.Location = New-Object System.Drawing.Point(($x + 190), 260)
+    $chkMatte.Location = New-Object System.Drawing.Point(($x + 190), 390)
     $chkMatte.Size = New-Object System.Drawing.Size(300, 26)
     $dlg.Controls.Add($chkMatte)
 
     $txtInfo = New-Object System.Windows.Forms.TextBox
-    $txtInfo.Location = New-Object System.Drawing.Point($x, 305)
-    $txtInfo.Size = New-Object System.Drawing.Size(510, 220)
+    $txtInfo.Location = New-Object System.Drawing.Point($x, 430)
+    $txtInfo.Size = New-Object System.Drawing.Size(530, 165)
     $txtInfo.Multiline = $true
     $txtInfo.ReadOnly = $true
     $txtInfo.ScrollBars = "Vertical"
@@ -389,114 +464,298 @@ function Show-PrintSizeDialog {
 
     $btnSend = New-Object System.Windows.Forms.Button
     $btnSend.Text = "In qua BE"
-    $btnSend.Location = New-Object System.Drawing.Point(($x + 230), 540)
+    $btnSend.Location = New-Object System.Drawing.Point(($x + 250), 608)
     $btnSend.Size = New-Object System.Drawing.Size(140, 40)
     $dlg.Controls.Add($btnSend)
 
     $btnClose = New-Object System.Windows.Forms.Button
     $btnClose.Text = "Dong"
-    $btnClose.Location = New-Object System.Drawing.Point(($x + 380), 540)
+    $btnClose.Location = New-Object System.Drawing.Point(($x + 400), 608)
     $btnClose.Size = New-Object System.Drawing.Size(130, 40)
     $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.Controls.Add($btnClose)
     $dlg.CancelButton = $btnClose
 
-    function Get-PrintRequest {
-        $output = $outputs[[Math]::Max(0, $cboOutput.SelectedIndex)]
-        $layout = if ($cboLayout.SelectedIndex -ge 0 -and $cboLayout.SelectedIndex -lt $state.Layouts.Count) { $state.Layouts[$cboLayout.SelectedIndex] } else { $null }
+    function Get-ExtLayout {
+        if ($cboLayout.SelectedIndex -ge 0 -and $cboLayout.SelectedIndex -lt $state.Layouts.Count) {
+            return $state.Layouts[$cboLayout.SelectedIndex]
+        }
+        return $null
+    }
+
+    function Get-ExtCanvasSize {
+        $layout = Get-ExtLayout
+        $first = $state.Slots[0]
+        $landscape = if ($null -ne $layout -and $layout.Width -gt 0) { $layout.Width -gt $layout.Height } elseif ($null -ne $first) { $first.Image.Width -gt $first.Image.Height } else { $false }
+        return Get-ExtPrintCanvasSize -layout $layout -is2x6 $rb2x6.Checked -landscape $landscape
+    }
+
+    # Strips / photo that will be printed (right strip empty = same as left)
+    function Get-ExtPrintBitmaps {
+        $size = Get-ExtCanvasSize
+        $result = @()
+        $count = if ($rb2x6.Checked) { 2 } else { 1 }
+        for ($s = 0; $s -lt $count; $s++) {
+            $slot = $state.Slots[$s]
+            if ($null -eq $slot) {
+                $result += $null
+                continue
+            }
+            $result += New-ExtPrintBitmap -source $slot.Image -width $size[0] -height $size[1] -crop $rbCrop.Checked -autoRotate $chkRotate.Checked
+        }
+        return ,$result
+    }
+
+    function Update-ExtPreview {
+        $old = $preview.Image
+        $preview.Image = $null
+        if ($null -ne $old) { $old.Dispose() }
+        if ($null -eq $state.Slots[0]) {
+            $lblPreview.Text = "Chua co anh."
+            return
+        }
+
+        $bitmaps = Get-ExtPrintBitmaps
+        $left = $bitmaps[0]
+        if ($rb2x6.Checked) {
+            # Sheet like BE: left strip + right strip (or the same strip twice), side by side
+            $right = if ($bitmaps.Count -gt 1 -and $null -ne $bitmaps[1]) { $bitmaps[1] } else { $left }
+            $vertical = $left.Height -ge $left.Width
+            $scale = [Math]::Min(1.0, 900.0 / [Math]::Max($left.Width, $left.Height))
+            $w = [int]($left.Width * $scale); $h = [int]($left.Height * $scale)
+            $gap = 6
+            $sheet = if ($vertical) { New-Object System.Drawing.Bitmap((2 * $w + $gap), $h) } else { New-Object System.Drawing.Bitmap($w, (2 * $h + $gap)) }
+            $g = [System.Drawing.Graphics]::FromImage($sheet)
+            $g.Clear([System.Drawing.Color]::FromArgb(120, 120, 120))
+            $g.DrawImage($left, 0, 0, $w, $h)
+            if ($vertical) { $g.DrawImage($right, ($w + $gap), 0, $w, $h) } else { $g.DrawImage($right, 0, ($h + $gap), $w, $h) }
+            $g.Dispose()
+            $preview.Image = $sheet
+            $lblPreview.Text = "To 2x6: dai trai + dai phai, cat doi o giua. File $($left.Width)x$($left.Height) moi dai."
+        } else {
+            $scale = [Math]::Min(1.0, 1000.0 / [Math]::Max($left.Width, $left.Height))
+            $preview.Image = New-Object System.Drawing.Bitmap($left, [int]($left.Width * $scale), [int]($left.Height * $scale))
+            $lblPreview.Text = "To 4x6. File $($left.Width)x$($left.Height)."
+        }
+        foreach ($b in $bitmaps) { if ($null -ne $b) { $b.Dispose() } }
+    }
+
+    function Get-ExtRequest {
+        param([string]$printId)
+
+        $layout = Get-ExtLayout
         $body = [ordered]@{
-            transactionId = $transactionId
+            transactionId = $printId
             layoutId = if ($null -ne $layout) { $layout.Id } else { $null }
             numberOfImage = [int]$numCopies.Value
-            outputIndex = $output.OutputIndex
+            outputIndex = 1
             isPrintingMatte = [bool]$chkMatte.Checked
             isSelfBooth = $false
         }
-        if ($rb2x6.Checked -and $cboPair.SelectedIndex -gt 0) {
-            $body.pairOutputIndex = $outputs[$cboPair.SelectedIndex - 1].OutputIndex
+        if ($rb2x6.Checked -and $null -ne $state.Slots[1]) {
+            $body.pairOutputIndex = 2
         }
         return $body
     }
 
-    function Update-PrintInfo {
-        $body = Get-PrintRequest
-        $output = $outputs[[Math]::Max(0, $cboOutput.SelectedIndex)]
-        $lines = @()
-        $lines += "File in : $($output.Name) ($($output.Width)x$($output.Height))"
-        if ($rb2x6.Checked) {
-            $right = if ($body.Contains("pairOutputIndex")) { "khung $($body.pairOutputIndex)" } else { "giong dai trai" }
-            $lines += "Kho     : 2x6 - dai trai khung $($output.OutputIndex), dai phai $right"
-            if (-not $output.Is2x6) { $lines += "CANH BAO: anh nay khong phai dai 2x6 (ti le $($output.Width)x$($output.Height)), in 2x6 se bi meo." }
-        } else {
-            $lines += "Kho     : 4x6"
-            if ($output.Is2x6) { $lines += "CANH BAO: anh nay la dai 2x6, in 4x6 se bi keo gian." }
+    function Update-ExtInfo {
+        for ($s = 0; $s -lt 2; $s++) {
+            $slot = $state.Slots[$s]
+            $title = if ($s -eq 0) { if ($rb2x6.Checked) { "Dai trai" } else { "Anh in" } } else { "Dai phai (de trong = giong dai trai)" }
+            $zones[$s].Text = if ($null -eq $slot) { "$title`r`nTha anh vao day, bam de chon, hoac Ctrl+V" } else { "$title`r`n$([IO.Path]::GetFileName($slot.Path)) ($($slot.Image.Width)x$($slot.Image.Height))" }
+            $zones[$s].BackColor = if ($null -eq $slot) { [System.Drawing.Color]::FromArgb(245, 248, 255) } else { [System.Drawing.Color]::FromArgb(225, 245, 228) }
         }
-        if ($null -eq $body.layoutId) { $lines += "CANH BAO: DB khong co layout nao cho kho nay." }
+        $show2 = $rb2x6.Checked
+        $zones[1].Visible = $show2
+        $zoneButtons[1][0].Visible = $show2
+        $zoneButtons[1][1].Visible = $show2
+
+        $layout = Get-ExtLayout
+        $size = Get-ExtCanvasSize
+        $lines = @()
+        $lines += "Kho      : $(if ($rb2x6.Checked) { '2x6' } else { '4x6' })"
+        $lines += "Layout   : $(if ($null -ne $layout) { "$($layout.Code) (id $($layout.Id))" } else { 'CHUA CO layout cho kho nay trong DB' })"
+        $lines += "File in  : $($size[0])x$($size[1]) -> $global:ExtPrintRoot\ext-print-<gio>\ext-print-<gio>_QR.png"
         $lines += ""
         $lines += "POST http://localhost:8088/api/print/printimage"
-        $lines += ($body | ConvertTo-Json -Depth 5)
+        $lines += ((Get-ExtRequest -printId "ext-print-<gio>") | ConvertTo-Json -Depth 5)
         $txtInfo.Text = $lines -join "`r`n"
+        $btnSend.Enabled = ($null -ne $state.Slots[0] -and $null -ne $layout)
     }
 
-    function Update-PrintLayouts {
+    function Update-ExtLayouts {
         $frameId = if ($rb2x6.Checked) { 1 } else { 2 }
-        $output = $outputs[[Math]::Max(0, $cboOutput.SelectedIndex)]
-        $landscape = $output.Width -gt $output.Height
-        # Closest layout first: same orientation, then size closest to the generated image
+        $first = $state.Slots[0]
+        $landscape = if ($null -ne $first) { $first.Image.Width -gt $first.Image.Height } else { $false }
+        $keepId = if ($null -ne (Get-ExtLayout)) { (Get-ExtLayout).Id } else { -1 }
+        # Same orientation as the photo first (no rotation needed), then the usual codes
         $state.Layouts = @(Get-PrintLayouts -frameId $frameId | Sort-Object `
-            @{ Expression = { if ($_.Id -eq $txLayout.LayoutId) { 0 } else { 1 } } },
             @{ Expression = { if ($_.Width -gt 0 -and (($_.Width -gt $_.Height) -eq $landscape)) { 0 } else { 1 } } },
-            @{ Expression = { [Math]::Abs($_.Width - $output.Width) + [Math]::Abs($_.Height - $output.Height) } },
-            Code)
+            Code, Id)
         $state.Updating = $true
         $cboLayout.Items.Clear()
-        foreach ($l in $state.Layouts) {
+        $select = 0
+        for ($i = 0; $i -lt $state.Layouts.Count; $i++) {
+            $l = $state.Layouts[$i]
             $orient = if ($l.Width -gt $l.Height) { "ngang" } elseif ($l.Width -gt 0) { "doc" } else { "?" }
-            $mark = if ($l.Id -eq $txLayout.LayoutId) { "  (layout cua giao dich)" } else { "" }
-            [void]$cboLayout.Items.Add("$($l.Code) - id $($l.Id) - $($l.Width)x$($l.Height) $orient$mark")
+            [void]$cboLayout.Items.Add("$($l.Code) - id $($l.Id) - $($l.Width)x$($l.Height) $orient")
+            if ($l.Id -eq $keepId) { $select = $i }
         }
-        if ($cboLayout.Items.Count -gt 0) { $cboLayout.SelectedIndex = 0 }
+        if ($cboLayout.Items.Count -gt 0) { $cboLayout.SelectedIndex = $select }
         $state.Updating = $false
-        $cboPair.Enabled = $rb2x6.Checked
-        Update-PrintInfo
+        Update-ExtInfo
+        Update-ExtPreview
     }
 
-    $cboOutput.Add_SelectedIndexChanged({
-        $output = $outputs[$cboOutput.SelectedIndex]
-        $old = $preview.Image
-        $preview.Image = Get-ScaledBitmapFromFile -path $output.Path -maxSize 900
-        if ($null -ne $old) { $old.Dispose() }
-        if (-not $state.Updating) { Update-PrintLayouts }
-    })
-    $rb2x6.Add_CheckedChanged({ if ($rb2x6.Checked) { Update-PrintLayouts } })
-    $rb4x6.Add_CheckedChanged({ if ($rb4x6.Checked) { Update-PrintLayouts } })
-    $cboLayout.Add_SelectedIndexChanged({ if (-not $state.Updating) { Update-PrintInfo } })
-    $cboPair.Add_SelectedIndexChanged({ Update-PrintInfo })
-    $numCopies.Add_ValueChanged({ Update-PrintInfo })
-    $chkMatte.Add_CheckedChanged({ Update-PrintInfo })
+    function Set-ExtSlot {
+        param([int]$slot, [string]$path, $image)
 
-    $btnSend.Add_Click({
-        $body = Get-PrintRequest
-        if ($null -eq $body.layoutId) {
-            [System.Windows.Forms.MessageBox]::Show("Chua chon layout.", "In 2x6 / 4x6") | Out-Null
+        $old = $state.Slots[$slot]
+        if ($null -ne $old -and $null -ne $old.Image) { $old.Image.Dispose() }
+        if ($null -eq $image) {
+            $state.Slots[$slot] = $null
+        } else {
+            $state.Slots[$slot] = @{ Path = $path; Image = $image }
+        }
+    }
+
+    # Files from a drop / the clipboard: first goes to the target slot, the next one to the right strip (2x6)
+    function Add-ExtFiles {
+        param([string[]]$paths, [int]$target)
+
+        $files = @($paths | Where-Object { $imageExt -contains ([IO.Path]::GetExtension($_).ToLower()) })
+        if ($files.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show("Chi nhan file anh (jpg, png, bmp...).", "In anh ngoai") | Out-Null
             return
         }
+        $slot = $target
+        $hadPhoto = $null -ne $state.Slots[0]
+        foreach ($file in $files) {
+            if ($slot -gt 1 -or ($slot -eq 1 -and -not $rb2x6.Checked)) { break }
+            try {
+                Set-ExtSlot -slot $slot -path $file -image (Get-ImageFromFileUnlocked -path $file)
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show("Khong doc duoc anh:`n$file`n$($_.Exception.Message)", "In anh ngoai") | Out-Null
+                return
+            }
+            $slot++
+        }
+        if (-not $hadPhoto -or $target -eq 0) { Update-ExtLayouts } else { Update-ExtInfo; Update-ExtPreview }
+    }
+
+    function Select-ExtFile {
+        param([int]$slot)
+
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        $ofd.Title = "Chon anh de in"
+        $ofd.Filter = "Anh (*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff)|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff|Tat ca (*.*)|*.*"
+        $ofd.Multiselect = $true
+        if ($ofd.ShowDialog($dlg) -eq [System.Windows.Forms.DialogResult]::OK) {
+            Add-ExtFiles -paths $ofd.FileNames -target $slot
+        }
+        $ofd.Dispose()
+    }
+
+    # Drag & drop (the dialog, the preview and both zones)
+    $dragEnter = {
+        param($sender, $e)
+        if ($e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) {
+            $e.Effect = [System.Windows.Forms.DragDropEffects]::Copy
+        } else {
+            $e.Effect = [System.Windows.Forms.DragDropEffects]::None
+        }
+    }
+    $dragDrop = {
+        param($sender, $e)
+        $paths = [string[]]$e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)
+        $target = if ($sender -is [System.Windows.Forms.Label] -and $null -ne $sender.Tag) { [int]$sender.Tag } elseif ($rb2x6.Checked -and $null -ne $state.Slots[0] -and $null -eq $state.Slots[1] -and @($paths).Count -eq 1) { 1 } else { 0 }
+        Add-ExtFiles -paths $paths -target $target
+    }
+    foreach ($control in @($dlg, $preview) + $zones) {
+        $control.Add_DragEnter($dragEnter)
+        $control.Add_DragDrop($dragDrop)
+    }
+    foreach ($zone in $zones) {
+        $zone.Add_Click({ Select-ExtFile -slot ([int]$this.Tag) })
+    }
+    foreach ($pair in $zoneButtons) {
+        $pair[0].Add_Click({ Select-ExtFile -slot ([int]$this.Tag) })
+        $pair[1].Add_Click({
+            $s = [int]$this.Tag
+            Set-ExtSlot -slot $s -path $null -image $null
+            if ($s -eq 0 -and $null -ne $state.Slots[1]) {
+                # Right strip becomes the photo
+                $state.Slots[0] = $state.Slots[1]
+                $state.Slots[1] = $null
+            }
+            Update-ExtInfo
+            Update-ExtPreview
+        })
+    }
+
+    # Ctrl+V: image files copied in Explorer, or an image copied from another app
+    $dlg.Add_KeyDown({
+        param($sender, $e)
+        if ($e.Control -and $e.KeyCode -eq [System.Windows.Forms.Keys]::V) {
+            $e.SuppressKeyPress = $true
+            $target = if ($rb2x6.Checked -and $null -ne $state.Slots[0] -and $null -eq $state.Slots[1]) { 1 } else { 0 }
+            if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
+                Add-ExtFiles -paths ([string[]]@([System.Windows.Forms.Clipboard]::GetFileDropList())) -target $target
+            } elseif ([System.Windows.Forms.Clipboard]::ContainsImage()) {
+                $clip = [System.Windows.Forms.Clipboard]::GetImage()
+                Set-ExtSlot -slot $target -path "clipboard.png" -image (New-Object System.Drawing.Bitmap($clip))
+                $clip.Dispose()
+                if ($target -eq 0) { Update-ExtLayouts } else { Update-ExtInfo; Update-ExtPreview }
+            }
+        }
+    })
+
+    $rb2x6.Add_CheckedChanged({ if ($rb2x6.Checked) { Update-ExtLayouts } })
+    $rb4x6.Add_CheckedChanged({ if ($rb4x6.Checked) { Update-ExtLayouts } })
+    $cboLayout.Add_SelectedIndexChanged({ if (-not $state.Updating) { Update-ExtInfo; Update-ExtPreview } })
+    $rbCrop.Add_CheckedChanged({ if ($rbCrop.Checked) { Update-ExtPreview } })
+    $rbFit.Add_CheckedChanged({ if ($rbFit.Checked) { Update-ExtPreview } })
+    $chkRotate.Add_CheckedChanged({ Update-ExtPreview })
+    $numCopies.Add_ValueChanged({ Update-ExtInfo })
+    $chkMatte.Add_CheckedChanged({ Update-ExtInfo })
+
+    $btnSend.Add_Click({
+        $layout = Get-ExtLayout
+        if ($null -eq $state.Slots[0] -or $null -eq $layout) { return }
         $size = if ($rb2x6.Checked) { "2x6" } else { "4x6" }
-        $answer = [System.Windows.Forms.MessageBox]::Show("In $($body.numberOfImage) ban kho $size?`n`nFile: $($outputs[$cboOutput.SelectedIndex].Name)`nLayout: $($cboLayout.SelectedItem)", "In 2x6 / 4x6", "YesNo", "Question")
+        $answer = [System.Windows.Forms.MessageBox]::Show("In $([int]$numCopies.Value) ban kho ${size}?`n`nLayout: $($layout.Code) (id $($layout.Id))", "In anh ngoai", "YesNo", "Question")
         if ($answer -ne "Yes") { return }
 
+        # Save the print files where BE looks for them
+        $printId = "ext-print-" + (Get-Date -Format "yyyyMMdd-HHmmss-fff")
+        $folder = Join-Path $global:ExtPrintRoot $printId
+        try {
+            Clear-OldExtPrints
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+            $bitmaps = Get-ExtPrintBitmaps
+            $bitmaps[0].Save((Join-Path $folder "${printId}_QR.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            if ($bitmaps.Count -gt 1 -and $null -ne $bitmaps[1]) {
+                $bitmaps[1].Save((Join-Path $folder "${printId}_2_QR.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            }
+            foreach ($b in $bitmaps) { if ($null -ne $b) { $b.Dispose() } }
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("Khong luu duoc file in vao $folder`n$($_.Exception.Message)", "In anh ngoai") | Out-Null
+            return
+        }
+
+        $body = Get-ExtRequest -printId $printId
         $json = $body | ConvertTo-Json -Depth 5
         $apiUrl = "http://localhost:8088/api/print/printimage"
-        Write-ApiLog "PrintSize REQUEST_URL=$apiUrl"
-        Write-ApiLog "PrintSize REQUEST_BODY=$json"
+        Write-ApiLog "ExtPrint REQUEST_URL=$apiUrl"
+        Write-ApiLog "ExtPrint REQUEST_BODY=$json"
         $waitForm = Show-WaitForm -text "Dang gui lenh in $size...`r`nVui long cho."
+        $ok = $false
         try {
             $response = Invoke-WebRequest -Uri $apiUrl -Method POST -Body $json -ContentType "application/json" -UseBasicParsing
             $code = [int]$response.StatusCode
             $resBody = $response.Content
             $ok = $true
         } catch {
-            $ok = $false
             $code = "Unknown"
             $resBody = $_.Exception.Message
             try {
@@ -511,29 +770,22 @@ function Show-PrintSizeDialog {
         } finally {
             Close-WaitForm -waitForm $waitForm
         }
-        Write-ApiLog "PrintSize RESPONSE_CODE=$code"
-        Write-ApiLog "PrintSize RESPONSE_BODY=$resBody"
-        $txtInfo.Text = "$($txtInfo.Text)`r`n`r`n===== RESPONSE $code =====`r`n$resBody"
-        $txtJson.Text = "===== PrintSize REQUEST =====`r`n$apiUrl`r`n$json`r`n`r`n===== RESPONSE $code =====`r`n$resBody"
+        Write-ApiLog "ExtPrint RESPONSE_CODE=$code"
+        Write-ApiLog "ExtPrint RESPONSE_BODY=$resBody"
+        $txtInfo.Text = "===== DA GUI =====`r`nFile: $folder`r`nPOST $apiUrl`r`n$json`r`n`r`n===== RESPONSE $code =====`r`n$resBody"
+        $txtJson.Text = "===== ExtPrint REQUEST =====`r`n$apiUrl`r`n$json`r`n`r`n===== RESPONSE $code =====`r`n$resBody"
         if ($ok) {
-            [System.Windows.Forms.MessageBox]::Show("Da gui lenh in $size.`nResponse: $code", "In 2x6 / 4x6") | Out-Null
+            [System.Windows.Forms.MessageBox]::Show("Da gui lenh in $size.`nResponse: $code", "In anh ngoai") | Out-Null
         } else {
-            [System.Windows.Forms.MessageBox]::Show("In loi ($code):`n$resBody", "In 2x6 / 4x6") | Out-Null
+            # PrintApi (8066) error detail is not passed back by 8088, see the BE log
+            [System.Windows.Forms.MessageBox]::Show("In loi ($code):`n$resBody`n`nXem them log BE / log PrintApi.", "In anh ngoai") | Out-Null
         }
     })
 
-    # Default size: transaction layout frame, else the shape of the image
-    $first = $outputs[0]
-    $state.Updating = $true
-    $cboOutput.SelectedIndex = 0
-    $state.Updating = $false
-    if ($txLayout.FrameId -eq 1 -or ($txLayout.FrameId -ne 2 -and $first.Is2x6)) {
-        $rb2x6.Checked = $true
-    } else {
-        $rb4x6.Checked = $true
-    }
-
+    $rb4x6.Checked = $true
     [void]$dlg.ShowDialog($form)
+
+    for ($s = 0; $s -lt 2; $s++) { Set-ExtSlot -slot $s -path $null -image $null }
     if ($null -ne $preview.Image) { $preview.Image.Dispose() }
     $dlg.Dispose()
 }
@@ -3336,19 +3588,16 @@ $btnProcessVideo.Size = New-Object System.Drawing.Size(170, 40)
 $form.Controls.Add($btnProcessVideo)
 
 $btnPrintSize = New-Object System.Windows.Forms.Button
-$btnPrintSize.Text = "In 2x6 / 4x6"
+$btnPrintSize.Text = "In anh ngoai"
 $btnPrintSize.Location = New-Object System.Drawing.Point(840, 480)
 $btnPrintSize.Size = New-Object System.Drawing.Size(170, 40)
 $form.Controls.Add($btnPrintSize)
 
 $btnPrintSize.Add_Click({
-    if ($listView.SelectedItems.Count -eq 0) {
-        [System.Windows.Forms.MessageBox]::Show("Please select a transaction first!", "Missing data")
-        return
-    }
+    # Outside image: no transaction needed
     $num = 1
     [void][int]::TryParse($txtNumPrint.Text, [ref]$num)
-    Show-PrintSizeDialog -transactionId $listView.SelectedItems[0].Text -defaultCopies $num
+    Show-ExternalPrintDialog -defaultCopies $num
 })
 
 $txtSearch = New-Object System.Windows.Forms.TextBox
