@@ -999,6 +999,7 @@ function Show-LayoutQrDateDialog {
         Font = $null
         DateText = (Get-Date -Format "dd/MM/yyyy")
         Measure = (New-Object System.Drawing.Bitmap(1, 1))
+        Dpi = 1.0
     }
 
     $dlg = New-Object System.Windows.Forms.Form
@@ -1007,7 +1008,6 @@ function Show-LayoutQrDateDialog {
     $dlg.StartPosition = "CenterParent"
     $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 10)
     $dlg.ShowInTaskbar = $false
-    $dlg.MinimumSize = New-Object System.Drawing.Size(1100, 700)
 
     # ----- trai: layout + cac frame -----
     $lblLayout = New-Object System.Windows.Forms.Label
@@ -1409,7 +1409,9 @@ function Show-LayoutQrDateDialog {
         foreach ($t in $state.Thumbs) { if ($null -ne $t.Box.Image) { $t.Box.Image.Dispose() }; $t.Base.Dispose() }
         $flowThumbs.Controls.Clear()
         $state.Thumbs = @()
-        $tw = 190
+        # thumbnail tao sau khi form da scale: tu nhan ti le DPI
+        $s = $state.Dpi
+        $tw = [int](190 * $s)
         $th = [int]($tw * $layout.Height / [double][Math]::Max(1, $layout.Width))
         $themes = @($state.Data.Themes)
         if ($themes.Count -eq 0) { $themes = @($null) }
@@ -1430,7 +1432,7 @@ function Show-LayoutQrDateDialog {
             $g.Dispose()
 
             $pnl = New-Object System.Windows.Forms.Panel
-            $pnl.Size = New-Object System.Drawing.Size(($tw + 8), ($th + 34))
+            $pnl.Size = New-Object System.Drawing.Size(($tw + 8), ($th + [int](34 * $s)))
             $pnl.Padding = New-Object System.Windows.Forms.Padding(3)
             $box = New-Object System.Windows.Forms.PictureBox
             $box.Location = New-Object System.Drawing.Point(4, 4)
@@ -1439,7 +1441,7 @@ function Show-LayoutQrDateDialog {
             $box.Tag = $i
             $cap = New-Object System.Windows.Forms.Label
             $cap.Location = New-Object System.Drawing.Point(4, ($th + 6))
-            $cap.Size = New-Object System.Drawing.Size($tw, 26)
+            $cap.Size = New-Object System.Drawing.Size($tw, [int](26 * $s))
             $cap.Font = New-Object System.Drawing.Font("Segoe UI", 8)
             $cap.Text = if ($null -ne $t) { "#$($t.Id) Theme $($t.ThemeId) $($t.ThemeName)" + $(if ($t.Exists) { "" } else { " (thieu anh)" }) } else { "Layout chua co frame" }
             $pnl.Controls.Add($box)
@@ -1731,6 +1733,12 @@ function Show-LayoutQrDateDialog {
     })
 
     $dlg.Add_Shown({
+        $gd = $dlg.CreateGraphics()
+        $state.Dpi = $gd.DpiX / 96.0
+        $gd.Dispose()
+        # sau khi scale ma lon hon man hinh thi phong to toan man hinh
+        $wa = [System.Windows.Forms.Screen]::FromControl($dlg).WorkingArea
+        if ($dlg.Width -gt $wa.Width -or $dlg.Height -gt $wa.Height) { $dlg.WindowState = "Maximized" }
         $state.Layouts = @(Get-QrDateLayouts)
         foreach ($l in $state.Layouts) {
             $extra = if ($l.QrCount -eq 0 -and $l.DateCount -eq 0) { ", chua co QR/ngay" } else { "" }
@@ -1742,6 +1750,11 @@ function Show-LayoutQrDateDialog {
         if ($state.Layouts.Count -gt 0) { $cboLayout.SelectedIndex = $first }
     })
     $dlg.Add_Resize({ if ($null -ne $state.Layout) { $canvas.Invalidate() } })
+
+    # Man hinh scale 125% / 150%: phong to vi tri / kich thuoc moi control theo DPI de chu khong bi cat
+    # (dat sau khi da them het control thi moi scale ca control con)
+    $dlg.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
+    $dlg.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
 
     [void]$dlg.ShowDialog($form)
 
@@ -4456,13 +4469,13 @@ $global:HasPackageTable = $false
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Transactions Viewer"
-$form.Size = New-Object System.Drawing.Size(1050, 865)
+$form.Size = New-Object System.Drawing.Size(1050, 820)
 $form.StartPosition = "CenterScreen"
 $form.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Regular)
 
 $listView = New-Object System.Windows.Forms.ListView
-$listView.Location = New-Object System.Drawing.Point(20, 20)
-$listView.Size = New-Object System.Drawing.Size(990, 400)
+$listView.Location = New-Object System.Drawing.Point(20, 44)
+$listView.Size = New-Object System.Drawing.Size(990, 376)
 $listView.View = [System.Windows.Forms.View]::Details
 $listView.FullRowSelect = $true
 $listView.GridLines = $true
@@ -4581,10 +4594,12 @@ $cboLayoutFilter.Size = New-Object System.Drawing.Size(200, 35)
 $cboLayoutFilter.DropDownStyle = "DropDownList"
 $form.Controls.Add($cboLayoutFilter)
 
+# Nut nho goc tren, ngay duoi thanh tieu de
 $btnQrDate = New-Object System.Windows.Forms.Button
-$btnQrDate.Text = "Chinh QR / Ngay layout"
-$btnQrDate.Location = New-Object System.Drawing.Point(20, 585)
-$btnQrDate.Size = New-Object System.Drawing.Size(250, 40)
+$btnQrDate.Text = "Edit QR / Ngay"
+$btnQrDate.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+$btnQrDate.Location = New-Object System.Drawing.Point(20, 6)
+$btnQrDate.Size = New-Object System.Drawing.Size(150, 32)
 $form.Controls.Add($btnQrDate)
 
 $btnQrDate.Add_Click({
@@ -4593,7 +4608,7 @@ $btnQrDate.Add_Click({
 })
 
 $txtJson = New-Object System.Windows.Forms.TextBox
-$txtJson.Location = New-Object System.Drawing.Point(20, 635)
+$txtJson.Location = New-Object System.Drawing.Point(20, 590)
 $txtJson.Size = New-Object System.Drawing.Size(990, 180)
 $txtJson.Multiline = $true
 $txtJson.ScrollBars = "Both"
