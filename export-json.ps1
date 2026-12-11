@@ -1011,13 +1011,16 @@ function Show-LayoutQrDateDialog {
 
     # ----- trai: layout + cac frame -----
     $lblLayout = New-Object System.Windows.Forms.Label
-    $lblLayout.Text = "Layout:"
+    $lblLayout.Text = "Layout (go Id / code roi Enter):"
     $lblLayout.Location = New-Object System.Drawing.Point(10, 12)
     $lblLayout.AutoSize = $true
     $dlg.Controls.Add($lblLayout)
 
     $cboLayout = New-Object System.Windows.Forms.ComboBox
-    $cboLayout.DropDownStyle = "DropDownList"
+    # Cho go phim: go Id (vd 64) hoac code (vd 460A) roi Enter, hoac chon trong goi y
+    $cboLayout.DropDownStyle = "DropDown"
+    $cboLayout.AutoCompleteMode = "SuggestAppend"
+    $cboLayout.AutoCompleteSource = "ListItems"
     $cboLayout.Location = New-Object System.Drawing.Point(10, 35)
     $cboLayout.Size = New-Object System.Drawing.Size(230, 28)
     $cboLayout.DropDownWidth = 480
@@ -1127,38 +1130,49 @@ function Show-LayoutQrDateDialog {
     $grpDate = New-Object System.Windows.Forms.GroupBox
     $grpDate.Text = "Ngay (LayoutDates)"
     $grpDate.Location = New-Object System.Drawing.Point(0, 215)
-    $grpDate.Size = New-Object System.Drawing.Size(335, 120)
+    $grpDate.Size = New-Object System.Drawing.Size(335, 205)
     $right.Controls.Add($grpDate)
 
     $numDateX = New-QrNum -x 10 -y 25 -label "AxisX" -parent $grpDate
     $numDateY = New-QrNum -x 170 -y 25 -label "AxisY" -parent $grpDate
+    $numDateW = New-QrNum -x 10 -y 58 -label "Width" -parent $grpDate
+    $numDateH = New-QrNum -x 170 -y 58 -label "Height" -parent $grpDate
+    $numDateW.Minimum = 0
+    $numDateH.Minimum = 0
+
+    $chkDateRatio = New-Object System.Windows.Forms.CheckBox
+    $chkDateRatio.Text = "Giu nguyen ti le (doi rong thi cao doi theo)"
+    $chkDateRatio.Location = New-Object System.Drawing.Point(10, 90)
+    $chkDateRatio.Size = New-Object System.Drawing.Size(320, 24)
+    $chkDateRatio.Checked = $true
+    $grpDate.Controls.Add($chkDateRatio)
 
     $lblDateInfo = New-Object System.Windows.Forms.Label
-    $lblDateInfo.Location = New-Object System.Drawing.Point(10, 55)
-    $lblDateInfo.Size = New-Object System.Drawing.Size(320, 22)
+    $lblDateInfo.Location = New-Object System.Drawing.Point(10, 116)
+    $lblDateInfo.Size = New-Object System.Drawing.Size(320, 44)
     $lblDateInfo.ForeColor = [System.Drawing.Color]::DimGray
     $grpDate.Controls.Add($lblDateInfo)
 
     $btnCenterDate = New-Object System.Windows.Forms.Button
     $btnCenterDate.Text = "Can giua ngay ngay duoi QR"
-    $btnCenterDate.Location = New-Object System.Drawing.Point(10, 80)
+    $btnCenterDate.Location = New-Object System.Drawing.Point(10, 163)
     $btnCenterDate.Size = New-Object System.Drawing.Size(315, 32)
     $grpDate.Controls.Add($btnCenterDate)
 
     $btnReset = New-Object System.Windows.Forms.Button
     $btnReset.Text = "Ve lai gia tri trong DB"
-    $btnReset.Location = New-Object System.Drawing.Point(0, 342)
+    $btnReset.Location = New-Object System.Drawing.Point(0, 427)
     $btnReset.Size = New-Object System.Drawing.Size(335, 32)
     $right.Controls.Add($btnReset)
 
     $lblSqlLite = New-Object System.Windows.Forms.Label
     $lblSqlLite.Text = "SQL may test (SQLite Funstudio.db):"
-    $lblSqlLite.Location = New-Object System.Drawing.Point(0, 382)
+    $lblSqlLite.Location = New-Object System.Drawing.Point(0, 467)
     $lblSqlLite.AutoSize = $true
     $right.Controls.Add($lblSqlLite)
 
     $txtSqlLite = New-Object System.Windows.Forms.TextBox
-    $txtSqlLite.Location = New-Object System.Drawing.Point(0, 404)
+    $txtSqlLite.Location = New-Object System.Drawing.Point(0, 489)
     $txtSqlLite.Size = New-Object System.Drawing.Size(335, 90)
     $txtSqlLite.Multiline = $true
     $txtSqlLite.ReadOnly = $true
@@ -1168,18 +1182,18 @@ function Show-LayoutQrDateDialog {
 
     $btnCopyLite = New-Object System.Windows.Forms.Button
     $btnCopyLite.Text = "Copy SQL SQLite"
-    $btnCopyLite.Location = New-Object System.Drawing.Point(0, 498)
+    $btnCopyLite.Location = New-Object System.Drawing.Point(0, 583)
     $btnCopyLite.Size = New-Object System.Drawing.Size(160, 30)
     $right.Controls.Add($btnCopyLite)
 
     $lblSqlPg = New-Object System.Windows.Forms.Label
     $lblSqlPg.Text = "SQL server (Postgres DEV / PRD):"
-    $lblSqlPg.Location = New-Object System.Drawing.Point(0, 536)
+    $lblSqlPg.Location = New-Object System.Drawing.Point(0, 621)
     $lblSqlPg.AutoSize = $true
     $right.Controls.Add($lblSqlPg)
 
     $txtSqlPg = New-Object System.Windows.Forms.TextBox
-    $txtSqlPg.Location = New-Object System.Drawing.Point(0, 558)
+    $txtSqlPg.Location = New-Object System.Drawing.Point(0, 643)
     $txtSqlPg.Size = New-Object System.Drawing.Size(335, 110)
     $txtSqlPg.Multiline = $true
     $txtSqlPg.ReadOnly = $true
@@ -1189,15 +1203,15 @@ function Show-LayoutQrDateDialog {
 
     $btnCopyPg = New-Object System.Windows.Forms.Button
     $btnCopyPg.Text = "Copy SQL Postgres"
-    $btnCopyPg.Location = New-Object System.Drawing.Point(0, 672)
+    $btnCopyPg.Location = New-Object System.Drawing.Point(0, 757)
     $btnCopyPg.Size = New-Object System.Drawing.Size(160, 30)
     $right.Controls.Add($btnCopyPg)
 
     $lblHelp = New-Object System.Windows.Forms.Label
-    $lblHelp.Location = New-Object System.Drawing.Point(0, 710)
+    $lblHelp.Location = New-Object System.Drawing.Point(0, 795)
     $lblHelp.Size = New-Object System.Drawing.Size(335, 110)
     $lblHelp.ForeColor = [System.Drawing.Color]::DimGray
-    $lblHelp.Text = "Keo QR / ngay de di chuyen, keo o vuong xanh o goc QR de doi kich thuoc. Tab: doi QR <-> ngay. " +
+    $lblHelp.Text = "Keo QR / ngay de di chuyen, keo o vuong xanh o goc QR / khung ngay de doi kich thuoc. Tab: doi QR <-> ngay. " +
         "Mui ten: dich 1px, Shift+mui ten: 10px. Ctrl (hoac Alt)+trai/phai: rong -/+, Ctrl+len/xuong: cao -/+. " +
         "Lan chuot: zoom, keo nen: di chuyen khung nhin. Chu ngay ve bang GDI+ giong BE."
     $right.Controls.Add($lblHelp)
@@ -1210,6 +1224,15 @@ function Show-LayoutQrDateDialog {
         $size = $g.MeasureString($state.DateText, $state.Font)
         $g.Dispose()
         return New-Object System.Drawing.RectangleF($state.Date.X, $state.Date.Y, $size.Width, $size.Height)
+    }
+
+    # Khung ngay (Width, Height cua LayoutDates); chua co (0) thi lay bang kich thuoc chu
+    function Get-QrDateBox {
+        $r = Get-QrDateRect
+        if ($null -eq $r) { return $null }
+        $w = if ($state.Date.W -gt 0) { $state.Date.W } else { [int][Math]::Ceiling($r.Width) }
+        $h = if ($state.Date.H -gt 0) { $state.Date.H } else { [int][Math]::Ceiling($r.Height) }
+        return New-Object System.Drawing.RectangleF($state.Date.X, $state.Date.Y, $w, $h)
     }
 
     function Draw-QrDateScene {
@@ -1262,7 +1285,7 @@ function Show-LayoutQrDateDialog {
         $hasQr = ($null -ne $state.Qr)
         $hasDate = ($null -ne $state.Date)
         foreach ($n in @($numQrX, $numQrY, $numQrW, $numQrH, $chkRatio, $btnSnap49)) { $n.Enabled = $hasQr }
-        foreach ($n in @($numDateX, $numDateY, $btnCenterDate)) { $n.Enabled = $hasDate }
+        foreach ($n in @($numDateX, $numDateY, $numDateW, $numDateH, $chkDateRatio, $btnCenterDate)) { $n.Enabled = $hasDate }
         if ($hasQr) {
             $numQrX.Value = $state.Qr.X; $numQrY.Value = $state.Qr.Y
             $numQrW.Value = [Math]::Max(10, $state.Qr.W); $numQrH.Value = [Math]::Max(10, $state.Qr.H)
@@ -1274,8 +1297,10 @@ function Show-LayoutQrDateDialog {
         }
         if ($hasDate) {
             $numDateX.Value = $state.Date.X; $numDateY.Value = $state.Date.Y
+            $numDateW.Value = [Math]::Max(0, $state.Date.W); $numDateH.Value = [Math]::Max(0, $state.Date.H)
             $r = Get-QrDateRect
-            $lblDateInfo.Text = "Arial Bold $($state.Font.Size)px, chu ~$([int]$r.Width)x$([int]$r.Height)px"
+            # BE chi dung AxisX, AxisY cua LayoutDates; co chu theo layoutId trong code, Width / Height chi luu DB
+            $lblDateInfo.Text = "Arial Bold $($state.Font.Size)px, chu ~$([int]$r.Width)x$([int]$r.Height)px`r`nBE ve chu tai (X, Y); W/H chi luu DB"
         } else {
             $lblDateInfo.Text = "Layout chua co dong LayoutDates."
         }
@@ -1292,8 +1317,8 @@ function Show-LayoutQrDateDialog {
         }
         if ($hasDate) {
             $d = $state.Date
-            $lite += "UPDATE LayoutDates SET AxisX = $($d.X), AxisY = $($d.Y) WHERE LayoutId = $id;"
-            $pg += "UPDATE `"LayoutDates`" SET `"AxisX`" = $($d.X), `"AxisY`" = $($d.Y) WHERE `"LayoutId`" = $id;"
+            $lite += "UPDATE LayoutDates SET Width = $($d.W), Height = $($d.H), AxisX = $($d.X), AxisY = $($d.Y) WHERE LayoutId = $id;"
+            $pg += "UPDATE `"LayoutDates`" SET `"Width`" = $($d.W), `"Height`" = $($d.H), `"AxisX`" = $($d.X), `"AxisY`" = $($d.Y) WHERE `"LayoutId`" = $id;"
         }
         $pg += "UPDATE `"Layouts`" SET `"LastUpdatedTime`" = NOW() WHERE `"Id`" = $id;"
         $txtSqlLite.Text = $lite -join "`r`n"
@@ -1301,23 +1326,35 @@ function Show-LayoutQrDateDialog {
 
         $changed = $false
         if ($hasQr -and ($state.Qr.X -ne $state.Orig.Qr.X -or $state.Qr.Y -ne $state.Orig.Qr.Y -or $state.Qr.W -ne $state.Orig.Qr.W -or $state.Qr.H -ne $state.Orig.Qr.H)) { $changed = $true }
-        if ($hasDate -and ($state.Date.X -ne $state.Orig.Date.X -or $state.Date.Y -ne $state.Orig.Date.Y)) { $changed = $true }
+        if ($hasDate -and ($state.Date.X -ne $state.Orig.Date.X -or $state.Date.Y -ne $state.Orig.Date.Y -or $state.Date.W -ne $state.Orig.Date.W -or $state.Date.H -ne $state.Orig.Date.H)) { $changed = $true }
         $lblStatus.Text = "Zoom $([int]($state.Zoom * 100))%  |  Layout $id ($($state.Layout.Width)x$($state.Layout.Height))  |  " + $(if ($changed) { "DA DOI so voi DB" } else { "giong DB" })
 
         $canvas.Invalidate()
         if ($thumbs) { Update-QrDateThumbs }
     }
 
-    # Doi kich thuoc QR; giu ti le: doi rong thi cao doi theo cung ti le (va nguoc lai)
+    # Doi kich thuoc QR / khung ngay; giu ti le: doi rong thi cao doi theo cung ti le (va nguoc lai)
     function Set-QrSize {
-        param([int]$w, [int]$h, [string]$from)
-        $q = $state.Qr
-        if ($chkRatio.Checked -and $q.W -gt 0 -and $q.H -gt 0) {
-            if ($from -eq "w") { $h = [int][Math]::Round($w * $q.H / [double]$q.W) }
-            else { $w = [int][Math]::Round($h * $q.W / [double]$q.H) }
+        param([int]$w, [int]$h, [string]$from, [string]$target = "qr")
+        if ($target -eq "date") {
+            $o = $state.Date
+            $lock = $chkDateRatio.Checked
+            $min = 1
+            # khung ngay chua co (0): lay kich thuoc chu lam goc
+            $box = Get-QrDateBox
+            $bw = [int]$box.Width; $bh = [int]$box.Height
+        } else {
+            $o = $state.Qr
+            $lock = $chkRatio.Checked
+            $min = 10
+            $bw = $o.W; $bh = $o.H
         }
-        $q.W = [Math]::Max(10, $w)
-        $q.H = [Math]::Max(10, $h)
+        if ($lock -and $bw -gt 0 -and $bh -gt 0) {
+            if ($from -eq "w") { $h = [int][Math]::Round($w * $bh / [double]$bw) }
+            else { $w = [int][Math]::Round($h * $bw / [double]$bh) }
+        }
+        $o.W = [Math]::Max($min, $w)
+        $o.H = [Math]::Max($min, $h)
     }
 
     function Set-QrDateZoomFit {
@@ -1359,7 +1396,7 @@ function Show-LayoutQrDateDialog {
         $state.Layout = $layout
         $state.Data = Get-QrDateLayoutData -layoutId $layout.Id
         $state.Qr = if ($null -ne $state.Data.Qr) { @{ X = $state.Data.Qr.X; Y = $state.Data.Qr.Y; W = [Math]::Max(10, $state.Data.Qr.W); H = [Math]::Max(10, $state.Data.Qr.H) } } else { $null }
-        $state.Date = if ($null -ne $state.Data.Date) { @{ X = $state.Data.Date.X; Y = $state.Data.Date.Y } } else { $null }
+        $state.Date = if ($null -ne $state.Data.Date) { @{ X = $state.Data.Date.X; Y = $state.Data.Date.Y; W = $state.Data.Date.W; H = $state.Data.Date.H } } else { $null }
         $state.Orig = @{
             Qr = if ($null -ne $state.Qr) { $state.Qr.Clone() } else { $null }
             Date = if ($null -ne $state.Date) { $state.Date.Clone() } else { $null }
@@ -1442,9 +1479,21 @@ function Show-LayoutQrDateDialog {
             $g.FillRectangle([System.Drawing.Brushes]::DodgerBlue, $hx, $hy, [float]12, [float]12)
             $g.DrawRectangle([System.Drawing.Pens]::White, $hx, $hy, [float]12, [float]12)
         }
-        if ($state.Sel -eq "date" -and $null -ne $state.Date) {
-            $r = Get-QrDateRect
-            $g.DrawRectangle($pen, [float]($state.OX + $r.X * $z), [float]($state.OY + $r.Y * $z), [float]($r.Width * $z), [float]($r.Height * $z))
+        if ($null -ne $state.Date) {
+            $b = Get-QrDateBox
+            $bx = [float]($state.OX + $b.X * $z); $by = [float]($state.OY + $b.Y * $z)
+            if ($state.Sel -eq "date") {
+                $g.DrawRectangle($pen, $bx, $by, [float]($b.Width * $z), [float]($b.Height * $z))
+                $hx = [float]($bx + $b.Width * $z - 6); $hy = [float]($by + $b.Height * $z - 6)
+                $g.FillRectangle([System.Drawing.Brushes]::DodgerBlue, $hx, $hy, [float]12, [float]12)
+                $g.DrawRectangle([System.Drawing.Pens]::White, $hx, $hy, [float]12, [float]12)
+            } elseif ($state.Date.W -gt 0 -and $state.Date.H -gt 0) {
+                # khung Width x Height cua LayoutDates (khong in ra)
+                $dash = New-Object System.Drawing.Pen([System.Drawing.Color]::Gray, 1)
+                $dash.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+                $g.DrawRectangle($dash, $bx, $by, [float]($b.Width * $z), [float]($b.Height * $z))
+                $dash.Dispose()
+            }
         }
         $pen.Dispose()
     })
@@ -1461,16 +1510,23 @@ function Show-LayoutQrDateDialog {
             if ($state.Sel -eq "qr" -and [Math]::Abs($e.X - $hx) -le 9 -and [Math]::Abs($e.Y - $hy) -le 9) { $mode = "resize" }
             elseif ($ix -ge $q.X -and $ix -le ($q.X + $q.W) -and $iy -ge $q.Y -and $iy -le ($q.Y + $q.H)) { $mode = "qr" }
         }
-        if ($mode -eq "pan" -and $null -ne $state.Date) {
-            $r = Get-QrDateRect
-            if ($r.Contains([float]$ix, [float]$iy)) { $mode = "date" }
+        $dateBox = $null
+        if ($null -ne $state.Date) {
+            $dateBox = Get-QrDateBox
+            $dhx = $state.OX + ($dateBox.X + $dateBox.Width) * $z; $dhy = $state.OY + ($dateBox.Y + $dateBox.Height) * $z
+            if ($state.Sel -eq "date" -and [Math]::Abs($e.X - $dhx) -le 9 -and [Math]::Abs($e.Y - $dhy) -le 9) { $mode = "dresize" }
+            elseif ($mode -eq "pan") {
+                $r = Get-QrDateRect
+                if ($r.Contains([float]$ix, [float]$iy) -or $dateBox.Contains([float]$ix, [float]$iy)) { $mode = "date" }
+            }
         }
         if ($mode -eq "qr" -or $mode -eq "resize") { $state.Sel = "qr" }
-        if ($mode -eq "date") { $state.Sel = "date" }
+        if ($mode -eq "date" -or $mode -eq "dresize") { $state.Sel = "date" }
         $state.Drag = @{
             Mode = $mode; SX = $e.X; SY = $e.Y; OX = $state.OX; OY = $state.OY
             Qr = if ($null -ne $state.Qr) { $state.Qr.Clone() } else { $null }
             Date = if ($null -ne $state.Date) { $state.Date.Clone() } else { $null }
+            DateBox = $dateBox
         }
         Update-QrDateUi -thumbs $false
     })
@@ -1484,6 +1540,11 @@ function Show-LayoutQrDateDialog {
             if ($null -ne $state.Qr -and $state.Sel -eq "qr") {
                 $q = $state.Qr
                 $hx = $state.OX + ($q.X + $q.W) * $state.Zoom; $hy = $state.OY + ($q.Y + $q.H) * $state.Zoom
+                if ([Math]::Abs($e.X - $hx) -le 9 -and [Math]::Abs($e.Y - $hy) -le 9) { $cursor = [System.Windows.Forms.Cursors]::SizeNWSE }
+            }
+            if ($null -ne $state.Date -and $state.Sel -eq "date") {
+                $b = Get-QrDateBox
+                $hx = $state.OX + ($b.X + $b.Width) * $state.Zoom; $hy = $state.OY + ($b.Y + $b.Height) * $state.Zoom
                 if ([Math]::Abs($e.X - $hx) -le 9 -and [Math]::Abs($e.Y - $hy) -le 9) { $cursor = [System.Windows.Forms.Cursors]::SizeNWSE }
             }
             $canvas.Cursor = $cursor
@@ -1504,6 +1565,17 @@ function Show-LayoutQrDateDialog {
                 } else {
                     $state.Qr.W = [Math]::Max(10, $bw + $dx)
                     $state.Qr.H = [Math]::Max(10, $bh + $dy)
+                }
+            }
+            "dresize" {
+                $bw = [int]$d.DateBox.Width; $bh = [int]$d.DateBox.Height
+                if ($chkDateRatio.Checked) {
+                    $f = [Math]::Max(($bw + $dx) / [double]$bw, ($bh + $dy) / [double]$bh)
+                    $state.Date.W = [Math]::Max(1, [int][Math]::Round($bw * $f))
+                    $state.Date.H = [Math]::Max(1, [int][Math]::Round($bh * $f))
+                } else {
+                    $state.Date.W = [Math]::Max(1, $bw + $dx)
+                    $state.Date.H = [Math]::Max(1, $bh + $dy)
                 }
             }
         }
@@ -1549,6 +1621,10 @@ function Show-LayoutQrDateDialog {
         if (($e.Control -or $e.Alt) -and $state.Sel -eq "qr" -and $null -ne $state.Qr) {
             if ($dx -ne 0) { Set-QrSize -w ($state.Qr.W + $dx * $step) -h $state.Qr.H -from "w" }
             else { Set-QrSize -w $state.Qr.W -h ($state.Qr.H + $dy * $step) -from "h" }
+        } elseif (($e.Control -or $e.Alt) -and $state.Sel -eq "date" -and $null -ne $state.Date) {
+            $b = Get-QrDateBox
+            if ($dx -ne 0) { Set-QrSize -w ([int]$b.Width + $dx * $step) -h ([int]$b.Height) -from "w" -target "date" }
+            else { Set-QrSize -w ([int]$b.Width) -h ([int]$b.Height + $dy * $step) -from "h" -target "date" }
         } elseif ($state.Sel -eq "qr" -and $null -ne $state.Qr) {
             $state.Qr.X += $dx * $step; $state.Qr.Y += $dy * $step
         } elseif ($state.Sel -eq "date" -and $null -ne $state.Date) {
@@ -1568,6 +1644,8 @@ function Show-LayoutQrDateDialog {
     $numQrH.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Qr) { $state.Sel = "qr"; Set-QrSize -w $state.Qr.W -h ([int]$numQrH.Value) -from "h"; Update-QrDateUi } })
     $numDateX.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Date) { $state.Sel = "date"; $state.Date.X = [int]$numDateX.Value; Update-QrDateUi } })
     $numDateY.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Date) { $state.Sel = "date"; $state.Date.Y = [int]$numDateY.Value; Update-QrDateUi } })
+    $numDateW.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Date) { $state.Sel = "date"; Set-QrSize -w ([int]$numDateW.Value) -h ([int](Get-QrDateBox).Height) -from "w" -target "date"; Update-QrDateUi } })
+    $numDateH.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Date) { $state.Sel = "date"; Set-QrSize -w ([int](Get-QrDateBox).Width) -h ([int]$numDateH.Value) -from "h" -target "date"; Update-QrDateUi } })
     $chkPics.Add_CheckedChanged({ if ($null -ne $state.Layout) { Update-QrDateUi } })
 
     $btnSnap49.Add_Click({
@@ -1630,6 +1708,26 @@ function Show-LayoutQrDateDialog {
             $dlg.Cursor = [System.Windows.Forms.Cursors]::Default
         }
         $canvas.Focus()
+    })
+
+    # Go Id (64) hoac code (460A) / mot phan ten roi Enter
+    $cboLayout.Add_KeyDown({
+        param($sender, $e)
+        if ($e.KeyCode -ne [System.Windows.Forms.Keys]::Enter) { return }
+        $e.SuppressKeyPress = $true
+        $text = $cboLayout.Text.Trim()
+        if ($text -eq "") { return }
+        $key = ($text -split ' - ')[0].Trim()
+        $idx = -1
+        for ($i = 0; $i -lt $state.Layouts.Count; $i++) { if ([string]$state.Layouts[$i].Id -eq $key) { $idx = $i; break } }
+        if ($idx -lt 0) { for ($i = 0; $i -lt $state.Layouts.Count; $i++) { if ($state.Layouts[$i].Code -ieq $key) { $idx = $i; break } } }
+        if ($idx -lt 0) { for ($i = 0; $i -lt $cboLayout.Items.Count; $i++) { if ([string]$cboLayout.Items[$i] -like "*$text*") { $idx = $i; break } } }
+        if ($idx -lt 0) {
+            [System.Windows.Forms.MessageBox]::Show("Khong tim thay layout `"$text`".", "Chinh QR / Ngay") | Out-Null
+            return
+        }
+        if ($cboLayout.SelectedIndex -eq $idx) { $cboLayout.Text = [string]$cboLayout.Items[$idx]; $canvas.Focus(); return }
+        $cboLayout.SelectedIndex = $idx
     })
 
     $dlg.Add_Shown({
