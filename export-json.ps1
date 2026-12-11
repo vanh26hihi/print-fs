@@ -833,6 +833,829 @@ function Show-ExternalPrintDialog {
     $dlg.Dispose()
 }
 
+# =========================
+# Chinh vi tri QR + Ngay cua layout (LayoutQRs, LayoutDates)
+# Chi doc DB, khong ghi. Ve giong FileController: QR ve vao dung khung (X, Y, W, H), dai trang cao 25px duoi QR,
+# ngay "dd/MM/yyyy" Arial Bold dat goc tren-trai tai (X, Y). Chinh xong copy SQL de dien vao DB may test / server.
+# =========================
+
+# Panel nhan duoc focus + phim mui ten (Panel thuong khong nhan), ve khong nhay
+if (-not ("FsQrCanvas" -as [type])) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -WarningAction SilentlyContinue -TypeDefinition @"
+using System.Windows.Forms;
+public class FsQrCanvas : Panel {
+    public FsQrCanvas() {
+        SetStyle(ControlStyles.Selectable | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        TabStop = true;
+    }
+    protected override bool IsInputKey(Keys keyData) {
+        Keys k = keyData & Keys.KeyCode;
+        if (k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || k == Keys.Tab) return true;
+        return base.IsInputKey(keyData);
+    }
+    protected override void OnMouseDown(MouseEventArgs e) { Focus(); base.OnMouseDown(e); }
+}
+"@
+}
+
+# Font ngay giong switch(layoutId) trong FileController
+function Get-LayoutDateFontSize {
+    param([int64]$layoutId)
+    if (@(24, 25, 26, 36, 49, 50, 51, 53, 54, 55, 56) -contains $layoutId) { return 20 }
+    if ($layoutId -eq 41) { return 50 }
+    return 25
+}
+
+# QR mau 49 o (41 + vien trang 4 o moi ben) giong link tai anh that, de nhin duoc do day / do net
+function New-SampleQrBitmap {
+    $module = 10
+    $n = 41
+    $bmp = New-Object System.Drawing.Bitmap((49 * $module), (49 * $module))
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([System.Drawing.Color]::White)
+    $rnd = New-Object System.Random(7)
+    $on = New-Object 'bool[,]' $n, $n
+    for ($y = 0; $y -lt $n; $y++) { for ($x = 0; $x -lt $n; $x++) { $on[$x, $y] = ($rnd.Next(2) -eq 1) } }
+    foreach ($f in @(@(0, 0), @(($n - 7), 0), @(0, ($n - 7)))) {
+        for ($y = -1; $y -lt 8; $y++) {
+            for ($x = -1; $x -lt 8; $x++) {
+                $px = $f[0] + $x; $py = $f[1] + $y
+                if ($px -lt 0 -or $py -lt 0 -or $px -ge $n -or $py -ge $n) { continue }
+                $inside = ($x -ge 0 -and $x -lt 7 -and $y -ge 0 -and $y -lt 7)
+                $ring = ($x -eq 0 -or $x -eq 6 -or $y -eq 0 -or $y -eq 6)
+                $core = ($x -ge 2 -and $x -le 4 -and $y -ge 2 -and $y -le 4)
+                $on[$px, $py] = ($inside -and ($ring -or $core))
+            }
+        }
+    }
+    $black = [System.Drawing.Brushes]::Black
+    for ($y = 0; $y -lt $n; $y++) {
+        for ($x = 0; $x -lt $n; $x++) {
+            if ($on[$x, $y]) { $g.FillRectangle($black, (($x + 4) * $module), (($y + 4) * $module), $module, $module) }
+        }
+    }
+    $g.Dispose()
+    return $bmp
+}
+
+function Get-QrDateLayouts {
+    $layouts = @()
+    $cmd = $global:SQLiteConnection.CreateCommand()
+    $cmd.CommandText = @"
+SELECT l.Id, IFNULL(l.Code, '') AS Code, IFNULL(l.Name, '') AS Name, IFNULL(l.Width, 0) AS Width, IFNULL(l.Height, 0) AS Height,
+       (SELECT COUNT(*) FROM LayoutThemes t WHERE t.LayoutId = l.Id) AS ThemeCount,
+       (SELECT COUNT(*) FROM LayoutQRs q WHERE q.LayoutId = l.Id) AS QrCount,
+       (SELECT COUNT(*) FROM LayoutDates d WHERE d.LayoutId = l.Id) AS DateCount
+FROM Layouts l
+ORDER BY l.Id
+"@
+    $reader = $cmd.ExecuteReader()
+    while ($reader.Read()) {
+        $layouts += [pscustomobject]@{
+            Id = [int64]$reader["Id"]
+            Code = [string]$reader["Code"]
+            Name = [string]$reader["Name"]
+            Width = [int]$reader["Width"]
+            Height = [int]$reader["Height"]
+            ThemeCount = [int]$reader["ThemeCount"]
+            QrCount = [int]$reader["QrCount"]
+            DateCount = [int]$reader["DateCount"]
+        }
+    }
+    $reader.Close()
+    return $layouts
+}
+
+function Get-QrDateLayoutData {
+    param([int64]$layoutId)
+
+    $data = @{ Themes = @(); Qr = $null; Date = $null; Pictures = @() }
+
+    $cmd = $global:SQLiteConnection.CreateCommand()
+    $cmd.CommandText = @"
+SELECT lt.Id, lt.ThemeId, IFNULL(lt.ImageUrl, '') AS ImageUrl, IFNULL(th.Name, '') AS ThemeName
+FROM LayoutThemes lt
+LEFT JOIN Themes th ON th.Id = lt.ThemeId
+WHERE lt.LayoutId = @layoutId
+ORDER BY lt.OrderNo, lt.Id
+"@
+    $cmd.Parameters.Add((New-Object System.Data.SQLite.SQLiteParameter("@layoutId", $layoutId))) | Out-Null
+    $reader = $cmd.ExecuteReader()
+    $root = Split-Path (Split-Path $global:DbPath -Parent) -Parent
+    while ($reader.Read()) {
+        $url = [string]$reader["ImageUrl"]
+        $path = if ($url) { Join-Path $root ($url.TrimStart('/', '\').Replace('/', '\')) } else { "" }
+        $data.Themes += [pscustomobject]@{
+            Id = [int64]$reader["Id"]
+            ThemeId = [int64]$reader["ThemeId"]
+            ThemeName = [string]$reader["ThemeName"]
+            Path = $path
+            Exists = ($path -ne "" -and (Test-Path -LiteralPath $path))
+        }
+    }
+    $reader.Close()
+
+    foreach ($table in @("LayoutQRs", "LayoutDates")) {
+        $cmd = $global:SQLiteConnection.CreateCommand()
+        $cmd.CommandText = "SELECT IFNULL(AxisX, 0) AS AxisX, IFNULL(AxisY, 0) AS AxisY, IFNULL(Width, 0) AS Width, IFNULL(Height, 0) AS Height FROM $table WHERE LayoutId = @layoutId ORDER BY Id LIMIT 1"
+        $cmd.Parameters.Add((New-Object System.Data.SQLite.SQLiteParameter("@layoutId", $layoutId))) | Out-Null
+        $reader = $cmd.ExecuteReader()
+        if ($reader.Read()) {
+            $row = @{ X = [int]$reader["AxisX"]; Y = [int]$reader["AxisY"]; W = [int]$reader["Width"]; H = [int]$reader["Height"] }
+            if ($table -eq "LayoutQRs") { $data.Qr = $row } else { $data.Date = $row }
+        }
+        $reader.Close()
+    }
+
+    $cmd = $global:SQLiteConnection.CreateCommand()
+    $cmd.CommandText = "SELECT IFNULL(AxisX, 0) AS AxisX, IFNULL(AxisY, 0) AS AxisY, IFNULL(Width, 0) AS Width, IFNULL(Height, 0) AS Height FROM LayoutPictures WHERE LayoutId = @layoutId AND Width > 0 AND Height > 0"
+    $cmd.Parameters.Add((New-Object System.Data.SQLite.SQLiteParameter("@layoutId", $layoutId))) | Out-Null
+    $reader = $cmd.ExecuteReader()
+    while ($reader.Read()) {
+        $data.Pictures += ,(New-Object System.Drawing.Rectangle([int]$reader["AxisX"], [int]$reader["AxisY"], [int]$reader["Width"], [int]$reader["Height"]))
+    }
+    $reader.Close()
+    return $data
+}
+
+function Show-LayoutQrDateDialog {
+    $state = @{
+        Layouts = @()
+        Layout = $null
+        Data = $null
+        ThemeIdx = 0
+        Base = $null            # anh frame dang chinh (full size)
+        Thumbs = @()            # @{ Base; Box }
+        Qr = $null              # @{ X; Y; W; H }
+        Date = $null            # @{ X; Y }
+        Orig = $null
+        Sel = "qr"
+        Zoom = 0.2
+        OX = 10.0
+        OY = 10.0
+        Drag = $null
+        Updating = $false
+        QrBitmap = (New-SampleQrBitmap)
+        Font = $null
+        DateText = (Get-Date -Format "dd/MM/yyyy")
+        Measure = (New-Object System.Drawing.Bitmap(1, 1))
+    }
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Chinh QR / Ngay cua layout (LayoutQRs, LayoutDates)"
+    $dlg.Size = New-Object System.Drawing.Size(1360, 880)
+    $dlg.StartPosition = "CenterParent"
+    $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 10)
+    $dlg.ShowInTaskbar = $false
+    $dlg.MinimumSize = New-Object System.Drawing.Size(1100, 700)
+
+    # ----- trai: layout + cac frame -----
+    $lblLayout = New-Object System.Windows.Forms.Label
+    $lblLayout.Text = "Layout:"
+    $lblLayout.Location = New-Object System.Drawing.Point(10, 12)
+    $lblLayout.AutoSize = $true
+    $dlg.Controls.Add($lblLayout)
+
+    $cboLayout = New-Object System.Windows.Forms.ComboBox
+    $cboLayout.DropDownStyle = "DropDownList"
+    $cboLayout.Location = New-Object System.Drawing.Point(10, 35)
+    $cboLayout.Size = New-Object System.Drawing.Size(230, 28)
+    $cboLayout.DropDownWidth = 480
+    $dlg.Controls.Add($cboLayout)
+
+    $chkPics = New-Object System.Windows.Forms.CheckBox
+    $chkPics.Text = "Hien o anh (LayoutPictures)"
+    $chkPics.Location = New-Object System.Drawing.Point(10, 68)
+    $chkPics.Size = New-Object System.Drawing.Size(230, 24)
+    $chkPics.Checked = $true
+    $dlg.Controls.Add($chkPics)
+
+    $flowThumbs = New-Object System.Windows.Forms.FlowLayoutPanel
+    $flowThumbs.Location = New-Object System.Drawing.Point(10, 98)
+    $flowThumbs.Size = New-Object System.Drawing.Size(230, 730)
+    $flowThumbs.Anchor = "Top,Bottom,Left"
+    $flowThumbs.AutoScroll = $true
+    $flowThumbs.FlowDirection = "TopDown"
+    $flowThumbs.WrapContents = $false
+    $flowThumbs.BorderStyle = "FixedSingle"
+    $dlg.Controls.Add($flowThumbs)
+
+    # ----- giua: khung chinh -----
+    $canvas = New-Object FsQrCanvas
+    $canvas.Location = New-Object System.Drawing.Point(250, 10)
+    $canvas.Size = New-Object System.Drawing.Size(720, 780)
+    $canvas.Anchor = "Top,Bottom,Left,Right"
+    $canvas.BackColor = [System.Drawing.Color]::FromArgb(70, 72, 78)
+    $dlg.Controls.Add($canvas)
+
+    $pnlZoom = New-Object System.Windows.Forms.FlowLayoutPanel
+    $pnlZoom.Location = New-Object System.Drawing.Point(250, 795)
+    $pnlZoom.Size = New-Object System.Drawing.Size(720, 36)
+    $pnlZoom.Anchor = "Bottom,Left,Right"
+    $dlg.Controls.Add($pnlZoom)
+
+    $zoomButtons = @{}
+    foreach ($name in @("Vua khung", "Zoom vao QR", "-", "+")) {
+        $b = New-Object System.Windows.Forms.Button
+        $b.Text = $name
+        $b.Size = New-Object System.Drawing.Size(($(if ($name.Length -le 1) { 40 } else { 110 })), 30)
+        $pnlZoom.Controls.Add($b)
+        $zoomButtons[$name] = $b
+    }
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.AutoSize = $true
+    $lblStatus.Margin = New-Object System.Windows.Forms.Padding(10, 8, 0, 0)
+    $lblStatus.ForeColor = [System.Drawing.Color]::DimGray
+    $pnlZoom.Controls.Add($lblStatus)
+
+    # ----- phai: thong so + SQL -----
+    $right = New-Object System.Windows.Forms.Panel
+    $right.Location = New-Object System.Drawing.Point(980, 10)
+    $right.Size = New-Object System.Drawing.Size(355, 820)
+    $right.Anchor = "Top,Bottom,Right"
+    $right.AutoScroll = $true
+    $dlg.Controls.Add($right)
+
+    function New-QrNum {
+        param([int]$x, [int]$y, [string]$label, $parent)
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $label
+        $l.Location = New-Object System.Drawing.Point($x, ($y + 3))
+        $l.Size = New-Object System.Drawing.Size(55, 22)
+        $parent.Controls.Add($l)
+        $n = New-Object System.Windows.Forms.NumericUpDown
+        $n.Location = New-Object System.Drawing.Point(($x + 55), $y)
+        $n.Size = New-Object System.Drawing.Size(85, 26)
+        $n.Minimum = -5000
+        $n.Maximum = 20000
+        $parent.Controls.Add($n)
+        return $n
+    }
+
+    $grpQr = New-Object System.Windows.Forms.GroupBox
+    $grpQr.Text = "QR (LayoutQRs)"
+    $grpQr.Location = New-Object System.Drawing.Point(0, 0)
+    $grpQr.Size = New-Object System.Drawing.Size(335, 210)
+    $right.Controls.Add($grpQr)
+
+    $numQrX = New-QrNum -x 10 -y 25 -label "AxisX" -parent $grpQr
+    $numQrY = New-QrNum -x 170 -y 25 -label "AxisY" -parent $grpQr
+    $numQrW = New-QrNum -x 10 -y 58 -label "Width" -parent $grpQr
+    $numQrH = New-QrNum -x 170 -y 58 -label "Height" -parent $grpQr
+    $numQrW.Minimum = 10
+    $numQrH.Minimum = 10
+
+    $chkRatio = New-Object System.Windows.Forms.CheckBox
+    $chkRatio.Text = "Giu nguyen ti le (doi rong thi cao doi theo)"
+    $chkRatio.Location = New-Object System.Drawing.Point(10, 90)
+    $chkRatio.Size = New-Object System.Drawing.Size(320, 24)
+    $chkRatio.Checked = $true
+    $grpQr.Controls.Add($chkRatio)
+
+    $lblQrInfo = New-Object System.Windows.Forms.Label
+    $lblQrInfo.Location = New-Object System.Drawing.Point(10, 116)
+    $lblQrInfo.Size = New-Object System.Drawing.Size(320, 44)
+    $lblQrInfo.ForeColor = [System.Drawing.Color]::DimGray
+    $grpQr.Controls.Add($lblQrInfo)
+
+    $btnSnap49 = New-Object System.Windows.Forms.Button
+    $btnSnap49.Text = "Lam tron canh QR ve boi 49 (net nhat)"
+    $btnSnap49.Location = New-Object System.Drawing.Point(10, 165)
+    $btnSnap49.Size = New-Object System.Drawing.Size(315, 32)
+    $grpQr.Controls.Add($btnSnap49)
+
+    $grpDate = New-Object System.Windows.Forms.GroupBox
+    $grpDate.Text = "Ngay (LayoutDates)"
+    $grpDate.Location = New-Object System.Drawing.Point(0, 215)
+    $grpDate.Size = New-Object System.Drawing.Size(335, 120)
+    $right.Controls.Add($grpDate)
+
+    $numDateX = New-QrNum -x 10 -y 25 -label "AxisX" -parent $grpDate
+    $numDateY = New-QrNum -x 170 -y 25 -label "AxisY" -parent $grpDate
+
+    $lblDateInfo = New-Object System.Windows.Forms.Label
+    $lblDateInfo.Location = New-Object System.Drawing.Point(10, 55)
+    $lblDateInfo.Size = New-Object System.Drawing.Size(320, 22)
+    $lblDateInfo.ForeColor = [System.Drawing.Color]::DimGray
+    $grpDate.Controls.Add($lblDateInfo)
+
+    $btnCenterDate = New-Object System.Windows.Forms.Button
+    $btnCenterDate.Text = "Can giua ngay ngay duoi QR"
+    $btnCenterDate.Location = New-Object System.Drawing.Point(10, 80)
+    $btnCenterDate.Size = New-Object System.Drawing.Size(315, 32)
+    $grpDate.Controls.Add($btnCenterDate)
+
+    $btnReset = New-Object System.Windows.Forms.Button
+    $btnReset.Text = "Ve lai gia tri trong DB"
+    $btnReset.Location = New-Object System.Drawing.Point(0, 342)
+    $btnReset.Size = New-Object System.Drawing.Size(335, 32)
+    $right.Controls.Add($btnReset)
+
+    $lblSqlLite = New-Object System.Windows.Forms.Label
+    $lblSqlLite.Text = "SQL may test (SQLite Funstudio.db):"
+    $lblSqlLite.Location = New-Object System.Drawing.Point(0, 382)
+    $lblSqlLite.AutoSize = $true
+    $right.Controls.Add($lblSqlLite)
+
+    $txtSqlLite = New-Object System.Windows.Forms.TextBox
+    $txtSqlLite.Location = New-Object System.Drawing.Point(0, 404)
+    $txtSqlLite.Size = New-Object System.Drawing.Size(335, 90)
+    $txtSqlLite.Multiline = $true
+    $txtSqlLite.ReadOnly = $true
+    $txtSqlLite.ScrollBars = "Vertical"
+    $txtSqlLite.Font = New-Object System.Drawing.Font("Consolas", 9)
+    $right.Controls.Add($txtSqlLite)
+
+    $btnCopyLite = New-Object System.Windows.Forms.Button
+    $btnCopyLite.Text = "Copy SQL SQLite"
+    $btnCopyLite.Location = New-Object System.Drawing.Point(0, 498)
+    $btnCopyLite.Size = New-Object System.Drawing.Size(160, 30)
+    $right.Controls.Add($btnCopyLite)
+
+    $lblSqlPg = New-Object System.Windows.Forms.Label
+    $lblSqlPg.Text = "SQL server (Postgres DEV / PRD):"
+    $lblSqlPg.Location = New-Object System.Drawing.Point(0, 536)
+    $lblSqlPg.AutoSize = $true
+    $right.Controls.Add($lblSqlPg)
+
+    $txtSqlPg = New-Object System.Windows.Forms.TextBox
+    $txtSqlPg.Location = New-Object System.Drawing.Point(0, 558)
+    $txtSqlPg.Size = New-Object System.Drawing.Size(335, 110)
+    $txtSqlPg.Multiline = $true
+    $txtSqlPg.ReadOnly = $true
+    $txtSqlPg.ScrollBars = "Vertical"
+    $txtSqlPg.Font = New-Object System.Drawing.Font("Consolas", 9)
+    $right.Controls.Add($txtSqlPg)
+
+    $btnCopyPg = New-Object System.Windows.Forms.Button
+    $btnCopyPg.Text = "Copy SQL Postgres"
+    $btnCopyPg.Location = New-Object System.Drawing.Point(0, 672)
+    $btnCopyPg.Size = New-Object System.Drawing.Size(160, 30)
+    $right.Controls.Add($btnCopyPg)
+
+    $lblHelp = New-Object System.Windows.Forms.Label
+    $lblHelp.Location = New-Object System.Drawing.Point(0, 710)
+    $lblHelp.Size = New-Object System.Drawing.Size(335, 110)
+    $lblHelp.ForeColor = [System.Drawing.Color]::DimGray
+    $lblHelp.Text = "Keo QR / ngay de di chuyen, keo o vuong xanh o goc QR de doi kich thuoc. Tab: doi QR <-> ngay. " +
+        "Mui ten: dich 1px, Shift+mui ten: 10px. Ctrl (hoac Alt)+trai/phai: rong -/+, Ctrl+len/xuong: cao -/+. " +
+        "Lan chuot: zoom, keo nen: di chuyen khung nhin. Chu ngay ve bang GDI+ giong BE."
+    $right.Controls.Add($lblHelp)
+
+    # ----- ham noi bo -----
+    function Get-QrDateRect {
+        # o chu ngay theo toa do anh (MeasureString giong BE)
+        if ($null -eq $state.Date -or $null -eq $state.Font) { return $null }
+        $g = [System.Drawing.Graphics]::FromImage($state.Measure)
+        $size = $g.MeasureString($state.DateText, $state.Font)
+        $g.Dispose()
+        return New-Object System.Drawing.RectangleF($state.Date.X, $state.Date.Y, $size.Width, $size.Height)
+    }
+
+    function Draw-QrDateScene {
+        param($g, [bool]$fast)
+        $layout = $state.Layout
+        $g.InterpolationMode = if ($fast) { [System.Drawing.Drawing2D.InterpolationMode]::Low } else { [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear }
+        if ($null -ne $state.DrawBase) {
+            $g.DrawImage($state.DrawBase, 0, 0, $layout.Width, $layout.Height)
+        } else {
+            $g.FillRectangle([System.Drawing.Brushes]::White, 0, 0, $layout.Width, $layout.Height)
+        }
+        if ($chkPics.Checked) {
+            $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(160, 255, 0, 200), 4)
+            $pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash
+            foreach ($r in $state.Data.Pictures) { $g.DrawRectangle($pen, $r) }
+            $pen.Dispose()
+        }
+        if ($null -ne $state.Qr) {
+            $q = $state.Qr
+            # BE: GetGraphic roi DrawImage vao khung, mac dinh bilinear (khung khong phai boi 49 thi nhoe)
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Bilinear
+            $g.DrawImage($state.QrBitmap, (New-Object System.Drawing.Rectangle($q.X, $q.Y, $q.W, $q.H)))
+            $g.FillRectangle([System.Drawing.Brushes]::White, $q.X, ($q.Y + $q.H), $q.W, 25)
+        }
+        if ($null -ne $state.Date -and $null -ne $state.Font) {
+            $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias
+            $g.DrawString($state.DateText, $state.Font, [System.Drawing.Brushes]::Black, [float]$state.Date.X, [float]$state.Date.Y)
+        }
+    }
+
+    function Update-QrDateThumbs {
+        foreach ($t in $state.Thumbs) {
+            $scale = $t.Base.Width / [double]$state.Layout.Width
+            $bmp = New-Object System.Drawing.Bitmap($t.Base.Width, $t.Base.Height)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.ScaleTransform([float]$scale, [float]$scale)
+            $state.DrawBase = $t.Base
+            Draw-QrDateScene -g $g -fast $false
+            $g.Dispose()
+            $old = $t.Box.Image
+            $t.Box.Image = $bmp
+            if ($null -ne $old) { $old.Dispose() }
+        }
+        $state.DrawBase = $state.Base
+    }
+
+    function Update-QrDateUi {
+        param([bool]$thumbs = $true)
+        $state.Updating = $true
+        $hasQr = ($null -ne $state.Qr)
+        $hasDate = ($null -ne $state.Date)
+        foreach ($n in @($numQrX, $numQrY, $numQrW, $numQrH, $chkRatio, $btnSnap49)) { $n.Enabled = $hasQr }
+        foreach ($n in @($numDateX, $numDateY, $btnCenterDate)) { $n.Enabled = $hasDate }
+        if ($hasQr) {
+            $numQrX.Value = $state.Qr.X; $numQrY.Value = $state.Qr.Y
+            $numQrW.Value = [Math]::Max(10, $state.Qr.W); $numQrH.Value = [Math]::Max(10, $state.Qr.H)
+            $q = $state.Qr
+            $sharp = if (($q.W % 49) -eq 0 -and ($q.H % 49) -eq 0) { "net (boi 49)" } else { "khong phai boi 49 -> hoi nhoe" }
+            $lblQrInfo.Text = ("{0:0.00} px/o, {1}`r`nPhai: {2}, Duoi: {3} (+25 dai trang = {4})" -f ($q.W / 49.0), $sharp, ($q.X + $q.W), ($q.Y + $q.H), ($q.Y + $q.H + 25))
+        } else {
+            $lblQrInfo.Text = "Layout chua co dong LayoutQRs."
+        }
+        if ($hasDate) {
+            $numDateX.Value = $state.Date.X; $numDateY.Value = $state.Date.Y
+            $r = Get-QrDateRect
+            $lblDateInfo.Text = "Arial Bold $($state.Font.Size)px, chu ~$([int]$r.Width)x$([int]$r.Height)px"
+        } else {
+            $lblDateInfo.Text = "Layout chua co dong LayoutDates."
+        }
+        $grpQr.ForeColor = if ($state.Sel -eq "qr") { [System.Drawing.Color]::RoyalBlue } else { [System.Drawing.SystemColors]::ControlText }
+        $grpDate.ForeColor = if ($state.Sel -eq "date") { [System.Drawing.Color]::RoyalBlue } else { [System.Drawing.SystemColors]::ControlText }
+        $state.Updating = $false
+
+        $id = $state.Layout.Id
+        $lite = @(); $pg = @()
+        if ($hasQr) {
+            $q = $state.Qr
+            $lite += "UPDATE LayoutQRs SET Width = $($q.W), Height = $($q.H), AxisX = $($q.X), AxisY = $($q.Y) WHERE LayoutId = $id;"
+            $pg += "UPDATE `"LayoutQRs`" SET `"Width`" = $($q.W), `"Height`" = $($q.H), `"AxisX`" = $($q.X), `"AxisY`" = $($q.Y) WHERE `"LayoutId`" = $id;"
+        }
+        if ($hasDate) {
+            $d = $state.Date
+            $lite += "UPDATE LayoutDates SET AxisX = $($d.X), AxisY = $($d.Y) WHERE LayoutId = $id;"
+            $pg += "UPDATE `"LayoutDates`" SET `"AxisX`" = $($d.X), `"AxisY`" = $($d.Y) WHERE `"LayoutId`" = $id;"
+        }
+        $pg += "UPDATE `"Layouts`" SET `"LastUpdatedTime`" = NOW() WHERE `"Id`" = $id;"
+        $txtSqlLite.Text = $lite -join "`r`n"
+        $txtSqlPg.Text = $pg -join "`r`n"
+
+        $changed = $false
+        if ($hasQr -and ($state.Qr.X -ne $state.Orig.Qr.X -or $state.Qr.Y -ne $state.Orig.Qr.Y -or $state.Qr.W -ne $state.Orig.Qr.W -or $state.Qr.H -ne $state.Orig.Qr.H)) { $changed = $true }
+        if ($hasDate -and ($state.Date.X -ne $state.Orig.Date.X -or $state.Date.Y -ne $state.Orig.Date.Y)) { $changed = $true }
+        $lblStatus.Text = "Zoom $([int]($state.Zoom * 100))%  |  Layout $id ($($state.Layout.Width)x$($state.Layout.Height))  |  " + $(if ($changed) { "DA DOI so voi DB" } else { "giong DB" })
+
+        $canvas.Invalidate()
+        if ($thumbs) { Update-QrDateThumbs }
+    }
+
+    # Doi kich thuoc QR; giu ti le: doi rong thi cao doi theo cung ti le (va nguoc lai)
+    function Set-QrSize {
+        param([int]$w, [int]$h, [string]$from)
+        $q = $state.Qr
+        if ($chkRatio.Checked -and $q.W -gt 0 -and $q.H -gt 0) {
+            if ($from -eq "w") { $h = [int][Math]::Round($w * $q.H / [double]$q.W) }
+            else { $w = [int][Math]::Round($h * $q.W / [double]$q.H) }
+        }
+        $q.W = [Math]::Max(10, $w)
+        $q.H = [Math]::Max(10, $h)
+    }
+
+    function Set-QrDateZoomFit {
+        if ($null -eq $state.Layout -or $state.Layout.Width -le 0) { return }
+        $cw = $canvas.ClientSize.Width; $ch = $canvas.ClientSize.Height
+        $state.Zoom = [Math]::Min(($cw - 20) / [double]$state.Layout.Width, ($ch - 20) / [double]$state.Layout.Height)
+        $state.OX = ($cw - $state.Layout.Width * $state.Zoom) / 2
+        $state.OY = ($ch - $state.Layout.Height * $state.Zoom) / 2
+    }
+
+    function Set-QrDateZoomAt {
+        param([double]$factor, [double]$cx, [double]$cy)
+        $nz = [Math]::Min(4.0, [Math]::Max(0.05, $state.Zoom * $factor))
+        $state.OX = $cx - ($cx - $state.OX) * $nz / $state.Zoom
+        $state.OY = $cy - ($cy - $state.OY) * $nz / $state.Zoom
+        $state.Zoom = $nz
+    }
+
+    function Select-QrDateTheme {
+        param([int]$idx)
+        $state.ThemeIdx = $idx
+        if ($null -ne $state.Base) { $state.Base.Dispose(); $state.Base = $null }
+        $theme = if ($state.Data.Themes.Count -gt $idx) { $state.Data.Themes[$idx] } else { $null }
+        if ($null -ne $theme -and $theme.Exists) {
+            $img = Get-ImageFromFileUnlocked -path $theme.Path
+            # PArgb ve nhanh hon khi keo
+            $state.Base = $img.Clone((New-Object System.Drawing.Rectangle(0, 0, $img.Width, $img.Height)), [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+            $img.Dispose()
+        }
+        $state.DrawBase = $state.Base
+        for ($i = 0; $i -lt $state.Thumbs.Count; $i++) {
+            $state.Thumbs[$i].Panel.BackColor = if ($i -eq $idx) { [System.Drawing.Color]::RoyalBlue } else { [System.Drawing.SystemColors]::Control }
+        }
+        $canvas.Invalidate()
+    }
+
+    function Open-QrDateLayout {
+        param($layout)
+        $state.Layout = $layout
+        $state.Data = Get-QrDateLayoutData -layoutId $layout.Id
+        $state.Qr = if ($null -ne $state.Data.Qr) { @{ X = $state.Data.Qr.X; Y = $state.Data.Qr.Y; W = [Math]::Max(10, $state.Data.Qr.W); H = [Math]::Max(10, $state.Data.Qr.H) } } else { $null }
+        $state.Date = if ($null -ne $state.Data.Date) { @{ X = $state.Data.Date.X; Y = $state.Data.Date.Y } } else { $null }
+        $state.Orig = @{
+            Qr = if ($null -ne $state.Qr) { $state.Qr.Clone() } else { $null }
+            Date = if ($null -ne $state.Date) { $state.Date.Clone() } else { $null }
+        }
+        $state.Sel = if ($null -ne $state.Qr) { "qr" } else { "date" }
+        if ($null -ne $state.Font) { $state.Font.Dispose() }
+        $state.Font = New-Object System.Drawing.Font("Arial", (Get-LayoutDateFontSize -layoutId $layout.Id), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+
+        # thumbnail moi frame
+        foreach ($t in $state.Thumbs) { if ($null -ne $t.Box.Image) { $t.Box.Image.Dispose() }; $t.Base.Dispose() }
+        $flowThumbs.Controls.Clear()
+        $state.Thumbs = @()
+        $tw = 190
+        $th = [int]($tw * $layout.Height / [double][Math]::Max(1, $layout.Width))
+        $themes = @($state.Data.Themes)
+        if ($themes.Count -eq 0) { $themes = @($null) }
+        for ($i = 0; $i -lt $themes.Count; $i++) {
+            $t = $themes[$i]
+            $small = New-Object System.Drawing.Bitmap($tw, $th)
+            $g = [System.Drawing.Graphics]::FromImage($small)
+            $g.Clear([System.Drawing.Color]::White)
+            if ($null -ne $t -and $t.Exists) {
+                try {
+                    $img = Get-ImageFromFileUnlocked -path $t.Path
+                    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                    $g.DrawImage($img, 0, 0, $tw, $th)
+                    $img.Dispose()
+                } catch {
+                }
+            }
+            $g.Dispose()
+
+            $pnl = New-Object System.Windows.Forms.Panel
+            $pnl.Size = New-Object System.Drawing.Size(($tw + 8), ($th + 34))
+            $pnl.Padding = New-Object System.Windows.Forms.Padding(3)
+            $box = New-Object System.Windows.Forms.PictureBox
+            $box.Location = New-Object System.Drawing.Point(4, 4)
+            $box.Size = New-Object System.Drawing.Size($tw, $th)
+            $box.Cursor = [System.Windows.Forms.Cursors]::Hand
+            $box.Tag = $i
+            $cap = New-Object System.Windows.Forms.Label
+            $cap.Location = New-Object System.Drawing.Point(4, ($th + 6))
+            $cap.Size = New-Object System.Drawing.Size($tw, 26)
+            $cap.Font = New-Object System.Drawing.Font("Segoe UI", 8)
+            $cap.Text = if ($null -ne $t) { "#$($t.Id) Theme $($t.ThemeId) $($t.ThemeName)" + $(if ($t.Exists) { "" } else { " (thieu anh)" }) } else { "Layout chua co frame" }
+            $pnl.Controls.Add($box)
+            $pnl.Controls.Add($cap)
+            $box.Add_Click({
+                param($sender, $e)
+                Select-QrDateTheme -idx ([int]$sender.Tag)
+                $canvas.Focus()
+            })
+            $flowThumbs.Controls.Add($pnl)
+            $state.Thumbs += @{ Base = $small; Box = $box; Panel = $pnl }
+        }
+
+        Select-QrDateTheme -idx 0
+        Set-QrDateZoomFit
+        Update-QrDateUi
+    }
+
+    # ----- ve + chuot + phim -----
+    $canvas.Add_Paint({
+        param($sender, $e)
+        if ($null -eq $state.Layout) { return }
+        $g = $e.Graphics
+        $g.TranslateTransform([float]$state.OX, [float]$state.OY)
+        $g.ScaleTransform([float]$state.Zoom, [float]$state.Zoom)
+        Draw-QrDateScene -g $g -fast ($null -ne $state.Drag)
+        $g.ResetTransform()
+
+        # khung chon (toa do man hinh)
+        $z = $state.Zoom
+        $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::DodgerBlue, 2)
+        if ($state.Sel -eq "qr" -and $null -ne $state.Qr) {
+            $q = $state.Qr
+            $sx = [float]($state.OX + $q.X * $z); $sy = [float]($state.OY + $q.Y * $z)
+            $g.DrawRectangle($pen, $sx, $sy, [float]($q.W * $z), [float]($q.H * $z))
+            $hx = [float]($sx + $q.W * $z - 6); $hy = [float]($sy + $q.H * $z - 6)
+            $g.FillRectangle([System.Drawing.Brushes]::DodgerBlue, $hx, $hy, [float]12, [float]12)
+            $g.DrawRectangle([System.Drawing.Pens]::White, $hx, $hy, [float]12, [float]12)
+        }
+        if ($state.Sel -eq "date" -and $null -ne $state.Date) {
+            $r = Get-QrDateRect
+            $g.DrawRectangle($pen, [float]($state.OX + $r.X * $z), [float]($state.OY + $r.Y * $z), [float]($r.Width * $z), [float]($r.Height * $z))
+        }
+        $pen.Dispose()
+    })
+
+    $canvas.Add_MouseDown({
+        param($sender, $e)
+        if ($null -eq $state.Layout) { return }
+        $z = $state.Zoom
+        $ix = ($e.X - $state.OX) / $z; $iy = ($e.Y - $state.OY) / $z
+        $mode = "pan"
+        if ($null -ne $state.Qr) {
+            $q = $state.Qr
+            $hx = $state.OX + ($q.X + $q.W) * $z; $hy = $state.OY + ($q.Y + $q.H) * $z
+            if ($state.Sel -eq "qr" -and [Math]::Abs($e.X - $hx) -le 9 -and [Math]::Abs($e.Y - $hy) -le 9) { $mode = "resize" }
+            elseif ($ix -ge $q.X -and $ix -le ($q.X + $q.W) -and $iy -ge $q.Y -and $iy -le ($q.Y + $q.H)) { $mode = "qr" }
+        }
+        if ($mode -eq "pan" -and $null -ne $state.Date) {
+            $r = Get-QrDateRect
+            if ($r.Contains([float]$ix, [float]$iy)) { $mode = "date" }
+        }
+        if ($mode -eq "qr" -or $mode -eq "resize") { $state.Sel = "qr" }
+        if ($mode -eq "date") { $state.Sel = "date" }
+        $state.Drag = @{
+            Mode = $mode; SX = $e.X; SY = $e.Y; OX = $state.OX; OY = $state.OY
+            Qr = if ($null -ne $state.Qr) { $state.Qr.Clone() } else { $null }
+            Date = if ($null -ne $state.Date) { $state.Date.Clone() } else { $null }
+        }
+        Update-QrDateUi -thumbs $false
+    })
+
+    $canvas.Add_MouseMove({
+        param($sender, $e)
+        $d = $state.Drag
+        if ($null -eq $d) {
+            # con tro doi kieu khi o tren o keo
+            $cursor = [System.Windows.Forms.Cursors]::Default
+            if ($null -ne $state.Qr -and $state.Sel -eq "qr") {
+                $q = $state.Qr
+                $hx = $state.OX + ($q.X + $q.W) * $state.Zoom; $hy = $state.OY + ($q.Y + $q.H) * $state.Zoom
+                if ([Math]::Abs($e.X - $hx) -le 9 -and [Math]::Abs($e.Y - $hy) -le 9) { $cursor = [System.Windows.Forms.Cursors]::SizeNWSE }
+            }
+            $canvas.Cursor = $cursor
+            return
+        }
+        $dx = [int][Math]::Round(($e.X - $d.SX) / $state.Zoom)
+        $dy = [int][Math]::Round(($e.Y - $d.SY) / $state.Zoom)
+        switch ($d.Mode) {
+            "pan" { $state.OX = $d.OX + ($e.X - $d.SX); $state.OY = $d.OY + ($e.Y - $d.SY) }
+            "qr" { $state.Qr.X = $d.Qr.X + $dx; $state.Qr.Y = $d.Qr.Y + $dy }
+            "date" { $state.Date.X = $d.Date.X + $dx; $state.Date.Y = $d.Date.Y + $dy }
+            "resize" {
+                $bw = $d.Qr.W; $bh = $d.Qr.H
+                if ($chkRatio.Checked) {
+                    $f = [Math]::Max(($bw + $dx) / [double]$bw, ($bh + $dy) / [double]$bh)
+                    $state.Qr.W = [Math]::Max(10, [int][Math]::Round($bw * $f))
+                    $state.Qr.H = [Math]::Max(10, [int][Math]::Round($bh * $f))
+                } else {
+                    $state.Qr.W = [Math]::Max(10, $bw + $dx)
+                    $state.Qr.H = [Math]::Max(10, $bh + $dy)
+                }
+            }
+        }
+        if ($d.Mode -eq "pan") { $canvas.Invalidate() } else { Update-QrDateUi -thumbs $false }
+    })
+
+    $canvas.Add_MouseUp({
+        param($sender, $e)
+        if ($null -eq $state.Drag) { return }
+        $mode = $state.Drag.Mode
+        $state.Drag = $null
+        Update-QrDateUi -thumbs ($mode -ne "pan")
+    })
+
+    $canvas.Add_MouseWheel({
+        param($sender, $e)
+        if ($null -eq $state.Layout) { return }
+        $factor = if ($e.Delta -gt 0) { 1.15 } else { 1 / 1.15 }
+        Set-QrDateZoomAt -factor $factor -cx $e.X -cy $e.Y
+        Update-QrDateUi -thumbs $false
+    })
+
+    $canvas.Add_KeyDown({
+        param($sender, $e)
+        if ($null -eq $state.Layout) { return }
+        if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Tab) {
+            if ($null -ne $state.Qr -and $null -ne $state.Date) { $state.Sel = if ($state.Sel -eq "qr") { "date" } else { "qr" } }
+            $e.SuppressKeyPress = $true
+            Update-QrDateUi -thumbs $false
+            return
+        }
+        $dx = 0; $dy = 0
+        switch ($e.KeyCode) {
+            ([System.Windows.Forms.Keys]::Left) { $dx = -1 }
+            ([System.Windows.Forms.Keys]::Right) { $dx = 1 }
+            ([System.Windows.Forms.Keys]::Up) { $dy = -1 }
+            ([System.Windows.Forms.Keys]::Down) { $dy = 1 }
+            default { return }
+        }
+        $e.SuppressKeyPress = $true
+        $e.Handled = $true
+        $step = if ($e.Shift) { 10 } else { 1 }
+        if (($e.Control -or $e.Alt) -and $state.Sel -eq "qr" -and $null -ne $state.Qr) {
+            if ($dx -ne 0) { Set-QrSize -w ($state.Qr.W + $dx * $step) -h $state.Qr.H -from "w" }
+            else { Set-QrSize -w $state.Qr.W -h ($state.Qr.H + $dy * $step) -from "h" }
+        } elseif ($state.Sel -eq "qr" -and $null -ne $state.Qr) {
+            $state.Qr.X += $dx * $step; $state.Qr.Y += $dy * $step
+        } elseif ($state.Sel -eq "date" -and $null -ne $state.Date) {
+            $state.Date.X += $dx * $step; $state.Date.Y += $dy * $step
+        } else {
+            return
+        }
+        Update-QrDateUi -thumbs $false
+    })
+    # nha phim moi ve lai thumbnail (giu phim van muot)
+    $canvas.Add_KeyUp({ if ($null -ne $state.Layout) { Update-QrDateThumbs } })
+
+    # ----- o so -----
+    $numQrX.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Qr) { $state.Sel = "qr"; $state.Qr.X = [int]$numQrX.Value; Update-QrDateUi } })
+    $numQrY.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Qr) { $state.Sel = "qr"; $state.Qr.Y = [int]$numQrY.Value; Update-QrDateUi } })
+    $numQrW.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Qr) { $state.Sel = "qr"; Set-QrSize -w ([int]$numQrW.Value) -h $state.Qr.H -from "w"; Update-QrDateUi } })
+    $numQrH.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Qr) { $state.Sel = "qr"; Set-QrSize -w $state.Qr.W -h ([int]$numQrH.Value) -from "h"; Update-QrDateUi } })
+    $numDateX.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Date) { $state.Sel = "date"; $state.Date.X = [int]$numDateX.Value; Update-QrDateUi } })
+    $numDateY.Add_ValueChanged({ if (-not $state.Updating -and $null -ne $state.Date) { $state.Sel = "date"; $state.Date.Y = [int]$numDateY.Value; Update-QrDateUi } })
+    $chkPics.Add_CheckedChanged({ if ($null -ne $state.Layout) { Update-QrDateUi } })
+
+    $btnSnap49.Add_Click({
+        if ($null -eq $state.Qr) { return }
+        $q = $state.Qr
+        $cx = $q.X + $q.W / 2.0; $cy = $q.Y + $q.H / 2.0
+        $w = [Math]::Max(49, [int][Math]::Round($q.W / 49.0) * 49)
+        $h = [Math]::Max(49, [int][Math]::Round($q.H / 49.0) * 49)
+        $q.W = $w; $q.H = $h
+        $q.X = [int][Math]::Round($cx - $w / 2.0); $q.Y = [int][Math]::Round($cy - $h / 2.0)
+        Update-QrDateUi
+    })
+
+    $btnCenterDate.Add_Click({
+        if ($null -eq $state.Qr -or $null -eq $state.Date) { return }
+        $r = Get-QrDateRect
+        $state.Date.X = [int][Math]::Round($state.Qr.X + $state.Qr.W / 2.0 - $r.Width / 2.0)
+        $state.Date.Y = $state.Qr.Y + $state.Qr.H
+        $state.Sel = "date"
+        Update-QrDateUi
+    })
+
+    $btnReset.Add_Click({
+        if ($null -eq $state.Layout) { return }
+        $state.Qr = if ($null -ne $state.Orig.Qr) { $state.Orig.Qr.Clone() } else { $null }
+        $state.Date = if ($null -ne $state.Orig.Date) { $state.Orig.Date.Clone() } else { $null }
+        Update-QrDateUi
+    })
+
+    $btnCopyLite.Add_Click({ if ($txtSqlLite.Text) { [System.Windows.Forms.Clipboard]::SetText($txtSqlLite.Text); $btnCopyLite.Text = "Da copy" } })
+    $btnCopyPg.Add_Click({ if ($txtSqlPg.Text) { [System.Windows.Forms.Clipboard]::SetText($txtSqlPg.Text); $btnCopyPg.Text = "Da copy" } })
+
+    $zoomButtons["Vua khung"].Add_Click({ Set-QrDateZoomFit; Update-QrDateUi -thumbs $false; $canvas.Focus() })
+    $zoomButtons["+"].Add_Click({ Set-QrDateZoomAt -factor 1.25 -cx ($canvas.ClientSize.Width / 2) -cy ($canvas.ClientSize.Height / 2); Update-QrDateUi -thumbs $false; $canvas.Focus() })
+    $zoomButtons["-"].Add_Click({ Set-QrDateZoomAt -factor 0.8 -cx ($canvas.ClientSize.Width / 2) -cy ($canvas.ClientSize.Height / 2); Update-QrDateUi -thumbs $false; $canvas.Focus() })
+    $zoomButtons["Zoom vao QR"].Add_Click({
+        $o = if ($null -ne $state.Qr) { $state.Qr } else { $state.Date }
+        if ($null -eq $o) { return }
+        $size = if ($null -ne $state.Qr) { [Math]::Max($state.Qr.W, $state.Qr.H) } else { 200 }
+        $cw = $canvas.ClientSize.Width; $ch = $canvas.ClientSize.Height
+        $state.Zoom = [Math]::Min(4.0, [Math]::Min($cw, $ch) / ($size * 3.0))
+        $cx = if ($null -ne $state.Qr) { $state.Qr.X + $state.Qr.W / 2.0 } else { $state.Date.X }
+        $cy = if ($null -ne $state.Qr) { $state.Qr.Y + $state.Qr.H / 2.0 + 20 } else { $state.Date.Y }
+        $state.OX = $cw / 2.0 - $cx * $state.Zoom
+        $state.OY = $ch / 2.0 - $cy * $state.Zoom
+        Update-QrDateUi -thumbs $false
+        $canvas.Focus()
+    })
+
+    $cboLayout.Add_SelectedIndexChanged({
+        if ($cboLayout.SelectedIndex -lt 0) { return }
+        $layout = $state.Layouts[$cboLayout.SelectedIndex]
+        $btnCopyLite.Text = "Copy SQL SQLite"; $btnCopyPg.Text = "Copy SQL Postgres"
+        $dlg.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        try {
+            Open-QrDateLayout -layout $layout
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("Khong mo duoc layout $($layout.Id):`n$($_.Exception.Message)", "Chinh QR / Ngay") | Out-Null
+        } finally {
+            $dlg.Cursor = [System.Windows.Forms.Cursors]::Default
+        }
+        $canvas.Focus()
+    })
+
+    $dlg.Add_Shown({
+        $state.Layouts = @(Get-QrDateLayouts)
+        foreach ($l in $state.Layouts) {
+            $extra = if ($l.QrCount -eq 0 -and $l.DateCount -eq 0) { ", chua co QR/ngay" } else { "" }
+            [void]$cboLayout.Items.Add("$($l.Id) - $($l.Code) - $($l.Name) ($($l.Width)x$($l.Height), $($l.ThemeCount) frame$extra)")
+        }
+        # mo san layout dau tien co QR
+        $first = 0
+        for ($i = 0; $i -lt $state.Layouts.Count; $i++) { if ($state.Layouts[$i].QrCount -gt 0) { $first = $i; break } }
+        if ($state.Layouts.Count -gt 0) { $cboLayout.SelectedIndex = $first }
+    })
+    $dlg.Add_Resize({ if ($null -ne $state.Layout) { $canvas.Invalidate() } })
+
+    [void]$dlg.ShowDialog($form)
+
+    foreach ($t in $state.Thumbs) { if ($null -ne $t.Box.Image) { $t.Box.Image.Dispose() }; $t.Base.Dispose() }
+    if ($null -ne $state.Base) { $state.Base.Dispose() }
+    if ($null -ne $state.Font) { $state.Font.Dispose() }
+    $state.QrBitmap.Dispose()
+    $state.Measure.Dispose()
+    $state.DrawBase = $null
+    $dlg.Dispose()
+}
+
 function Send-ToProcessAPI {
     param (
         [string]$transactionId,
@@ -3535,7 +4358,7 @@ $global:HasPackageTable = $false
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Transactions Viewer"
-$form.Size = New-Object System.Drawing.Size(1050, 820)
+$form.Size = New-Object System.Drawing.Size(1050, 865)
 $form.StartPosition = "CenterScreen"
 $form.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Regular)
 
@@ -3660,8 +4483,19 @@ $cboLayoutFilter.Size = New-Object System.Drawing.Size(200, 35)
 $cboLayoutFilter.DropDownStyle = "DropDownList"
 $form.Controls.Add($cboLayoutFilter)
 
+$btnQrDate = New-Object System.Windows.Forms.Button
+$btnQrDate.Text = "Chinh QR / Ngay layout"
+$btnQrDate.Location = New-Object System.Drawing.Point(20, 585)
+$btnQrDate.Size = New-Object System.Drawing.Size(250, 40)
+$form.Controls.Add($btnQrDate)
+
+$btnQrDate.Add_Click({
+    # Chi doc DB: xem / chinh LayoutQRs, LayoutDates roi copy SQL
+    Show-LayoutQrDateDialog
+})
+
 $txtJson = New-Object System.Windows.Forms.TextBox
-$txtJson.Location = New-Object System.Drawing.Point(20, 590)
+$txtJson.Location = New-Object System.Drawing.Point(20, 635)
 $txtJson.Size = New-Object System.Drawing.Size(990, 180)
 $txtJson.Multiline = $true
 $txtJson.ScrollBars = "Both"
