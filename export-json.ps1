@@ -4689,7 +4689,7 @@ $btnRestartCamera.Add_Click({
     $script = @"
 Import-Module WebAdministration
 `$pool = '$pool'; `$p = $port
-foreach (`$a in 'stopliveview', 'closesession') { try { Invoke-RestMethod "http://localhost:`$p/api/canon/`$a" -TimeoutSec 5 | Out-Null; Write-Host "Goi `${a}: OK" } catch { Write-Host "Goi `${a}: bo qua (`$(`$_.Exception.Message))" } }
+foreach (`$a in 'stopliveview', 'closesession') { try { Invoke-RestMethod "http://localhost:`$p/api/canon/`$a" -TimeoutSec 5 | Out-Null; Write-Host "Dong phien cam (`${a}): OK" } catch { `$m = `$_.Exception.Message; if (`$m -match '\(400\)') { Write-Host "Dong phien cam (`${a}): BE da mat cam tu truoc - bo qua, binh thuong" } elseif (`$m -match 'timed out|time.?out') { Write-Host "Dong phien cam (`${a}): BE may anh khong tra loi - bo qua, binh thuong" } else { Write-Host "Dong phien cam (`${a}): bo qua (`$m)" } } }
 Stop-WebAppPool -Name `$pool -ErrorAction SilentlyContinue
 Write-Host "Da dung app pool `$pool"
 Start-Sleep 3
@@ -4707,8 +4707,8 @@ Start-Sleep 3
 Start-WebAppPool -Name `$pool
 Write-Host "Da bat lai app pool `$pool"
 Start-Sleep 2
-try { `$r = Invoke-RestMethod "http://localhost:`$p/api/canon/getlist" -TimeoutSec 20; Write-Host "OK - camera: `$(`$r.response.data[0].DeviceName)" }
-catch { Write-Host "BE chua thay camera: `$(`$_.Exception.Message)" }
+try { `$r = Invoke-RestMethod "http://localhost:`$p/api/canon/getlist" -TimeoutSec 20; `$name = @(`$r.response.data)[0].DeviceName; if (`$name) { Write-Host "=> THANH CONG: BE da nhan camera `$name" } else { Write-Host "=> CHUA XONG: BE khong thay camera nao. Kiem tra cam da bat nguon, cam cap USB roi bam Chay lai cam lan nua." } }
+catch { Write-Host "=> LOI: BE may anh chua chay lai (`$(`$_.Exception.Message)). Thu IIS reset roi bam Chay lai cam lan nua." }
 "@
     $lines = Invoke-Elevated -title "Chay lai cam" -script $script
     Show-ElevatedResult -title "Chay lai cam" -lines $lines
