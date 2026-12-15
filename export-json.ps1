@@ -4689,7 +4689,7 @@ $btnRestartCamera.Add_Click({
     $script = @"
 Import-Module WebAdministration
 `$pool = '$pool'; `$p = $port
-foreach (`$a in 'stopliveview', 'closesession') { try { Invoke-RestMethod "http://localhost:`$p/api/canon/`$a" -TimeoutSec 5 | Out-Null; Write-Host "Dong phien cam (`${a}): OK" } catch { `$m = `$_.Exception.Message; if (`$m -match '\(400\)') { Write-Host "Dong phien cam (`${a}): BE da mat cam tu truoc - bo qua, binh thuong" } elseif (`$m -match 'timed out|time.?out') { Write-Host "Dong phien cam (`${a}): BE may anh khong tra loi - bo qua, binh thuong" } else { Write-Host "Dong phien cam (`${a}): bo qua (`$m)" } } }
+foreach (`$a in 'stopliveview', 'closesession') { try { Invoke-RestMethod "http://localhost:`$p/api/canon/`$a" -TimeoutSec 5 | Out-Null; Write-Host "Dong phien cam (`${a}): OK" } catch { `$m = `$_.Exception.Message; if (`$m -match '\(400\)') { `$body = if (`$_.ErrorDetails -and `$_.ErrorDetails.Message) { [string]`$_.ErrorDetails.Message } else { '' }; `$detail = `$body; try { `$j = `$body | ConvertFrom-Json; foreach (`$k in 'message', 'Message', 'msg') { if (`$j.`$k) { `$detail = [string]`$j.`$k; break } } } catch { }; if (`$body -match 'Not found camera') { Write-Host "Dong phien cam (`${a}): BE chua mo cam nao (danh sach cam trong) - bo qua" } else { Write-Host "Dong phien cam (`${a}): CAM DANG LOI - BE bao: `$detail - bo qua, se reset USB" } } elseif (`$m -match 'timed out|time.?out') { Write-Host "Dong phien cam (`${a}): BE may anh khong tra loi - bo qua, binh thuong" } else { Write-Host "Dong phien cam (`${a}): bo qua (`$m)" } } }
 Stop-WebAppPool -Name `$pool -ErrorAction SilentlyContinue
 Write-Host "Da dung app pool `$pool"
 Start-Sleep 3
