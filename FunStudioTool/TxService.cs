@@ -405,7 +405,7 @@ namespace FunStudioTool
             if (fill != null)
             {
                 d.Lines.Add("");
-                d.Lines.Add("THIẾU DỮ LIỆU (thường là lý do không lên Admin): " + fill.Text);
+                d.Lines.Add("DURATION = 0 (thường là lý do không lên Admin), sẽ sửa: " + fill.Text);
             }
             d.Video = Video(row);
             if (d.Video.Missing)
@@ -454,14 +454,10 @@ namespace FunStudioTool
         // Làm đúng việc chẩn đoán gợi ý. Ảnh gốc chỉ đưa về Pending, người gọi gọi BE upload-image 1 lần.
         public static Outcome AutoFix(string id, CancellationToken ct, Action<string> status)
         {
-            // Thiếu PurchaseDuration / EditDuration hoặc null cả dòng: vá từ giao dịch bên cạnh, Status -> 1
+            // PurchaseDuration / EditDuration = 0: sửa thành 1, Status -> 1
             string filled = "";
             var fp = PlanFill(id);
-            if (fp != null)
-            {
-                if (fp.Donor == null) return new Outcome { Ok = false, Skipped = true, Message = "Không vá được: " + fp.Text };
-                if (ApplyFill(fp)) filled = $"vá dữ liệu từ {V.Str(fp.Donor["Code"])} ({string.Join(", ", fp.Changes.Select(c => c.Col))}), Status -> 1  |  ";
-            }
+            if (fp != null && ApplyFill(fp)) filled = $"sửa {string.Join(", ", fp.Changes.Select(c => c.Col + " 0 -> 1"))}, Status -> 1  |  ";
             var d = Diagnose(id);
             var r = new Outcome { Ok = true, Message = d.Summary };
             string renamed = "";

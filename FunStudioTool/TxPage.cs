@@ -24,7 +24,7 @@ namespace FunStudioTool
             ("Đã đồng bộ", " AND t.Status = 4"),
             ("Selfbooth", " AND t.IsSelfBooth = 1"),
             ("Đếm ngược thiếu video", " AND t.CaptureMode = 1"),
-            ("Thiếu dữ liệu (Duration 0 / null)", "MISSING"),
+            ("PurchaseDuration / EditDuration = 0", "MISSING"),
             ("Trùng mã giao dịch", " AND t.Code IN (SELECT Code FROM Transactions WHERE IFNULL(Code, '') <> '' GROUP BY Code HAVING COUNT(*) > 1)"),
             ("Ảnh gốc selfbooth lỗi", " AND EXISTS (SELECT 1 FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3))"),
         };
@@ -50,7 +50,7 @@ namespace FunStudioTool
         HashSet<string> dups = new HashSet<string>();
         int page = 1;
         CancellationTokenSource cts;
-        bool busy, loading, filling;
+        bool busy, loading, filling, reloadPending;
         public Action<string> Status = s => { };
 
         static Button PagerBtn(string t) { var b = Theme.Btn(t, null, 40); b.Height = 32; b.Margin = new Padding(0, 0, 4, 0); b.Font = new Font("Segoe UI Semibold", 12f); b.Padding = new Padding(0); return b; }
@@ -103,7 +103,7 @@ namespace FunStudioTool
             menu.Items.Add("Gen lại ảnh + đẩy", null, async (s, e) => await BatchAsync("Regen"));
             menu.Items.Add("Gen lại video đếm ngược", null, async (s, e) => await BatchAsync("Video"));
             menu.Items.Add("Sửa mã giao dịch trùng (001 → 0001)", null, async (s, e) => await RenameAsync());
-            menu.Items.Add("Vá dữ liệu thiếu (Duration 0 / null) từ giao dịch bên cạnh", null, async (s, e) => await FillAsync());
+            menu.Items.Add("Sửa PurchaseDuration / EditDuration = 0 thành 1", null, async (s, e) => await FillAsync());
             menu.Items.Add("Đẩy lại ảnh gốc selfbooth", null, async (s, e) => await RawAsync());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("In lại giao dịch đang chọn", null, async (s, e) => await PrintAsync());
@@ -120,7 +120,14 @@ namespace FunStudioTool
 
             btnReload.Click += async (s, e) => await LoadAsync();
             cboStatus.SelectedIndexChanged += async (s, e) => await LoadAsync();
-            dtFrom.ValueChanged += async (s, e) => await LoadAsync();
+            // Ô ngày: không tải lại theo từng bước (đổi tháng trong lịch, gõ từng phần ngày) vì làm ngày bị nhảy;
+            // đóng lịch thì tải ngay, gõ tay thì chờ ngừng gõ 700 ms
+            var dateTimer = new System.Windows.Forms.Timer { Interval = 700 };
+            bool calendarOpen = false;
+            dateTimer.Tick += async (s, e) => { dateTimer.Stop(); await LoadAsync(); };
+            dtFrom.DropDown += (s, e) => { calendarOpen = true; dateTimer.Stop(); };
+            dtFrom.CloseUp += async (s, e) => { calendarOpen = false; dateTimer.Stop(); await LoadAsync(); };
+            dtFrom.ValueChanged += (s, e) => { if (calendarOpen) return; dateTimer.Stop(); dateTimer.Start(); };
             txtSearch.KeyDown += async (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await LoadAsync(); } };
             txtSearch.TextChanged += async (s, e) => { if (txtSearch.Text.Length == 0 || txtSearch.Text.Length >= 3) await LoadAsync(); };
             btnFirst.Click += (s, e) => ShowRows(1);
@@ -223,7 +230,9 @@ namespace FunStudioTool
 
         public async Task LoadAsync()
         {
-            if (loading || !Db.Ready) { if (!Db.Ready) lblCount.Text = "Chưa đọc được DB: " + Db.Error; return; }
+            if (!Db.Ready) { lblCount.Text = "Chưa đọc được DB: " + Db.Error; return; }
+            if (loading) { reloadPending = true; return; }   // đang tải: tải lại sau với bộ lọc mới nhất
+            reloadPending = false;
             loading = true;
             UpdateBanner();
             var keep = SelectedId;
@@ -252,6 +261,7 @@ namespace FunStudioTool
                 catch (Exception ex) { error = ex.Message; }
             });
             loading = false;
+            if (reloadPending) { await LoadAsync(); return; }
             if (error != null) { Status("Lỗi đọc DB: " + error); lblCount.Text = "Lỗi đọc DB: " + error; return; }
             allRows = rows; dups = d;
             int idx = keep == null ? -1 : allRows.FindIndex(r => V.Str(r["Id"]) == keep);
@@ -275,7 +285,7 @@ namespace FunStudioTool
                 var note = new List<string>();
                 bool dup = dups.Contains(V.Str(r["Code"]));
                 if (dup) note.Add("⚠ Trùng mã");
-                if (Tx.MissingData(r)) note.Add(!V.Has(r["LayoutId"]) && !V.Has(r["FrameId"]) ? "⚠ Null dữ liệu" : "⚠ Duration 0/null");
+                if (Tx.MissingData(r)) note.Add("⚠ Duration = 0");
                 if (V.Bool(r["IsSelfBooth"])) note.Add("Selfbooth");
                 if (V.Int(r["CaptureMode"]) == 1) note.Add((bool)r["Mp4Missing"] ? "⚠ Thiếu video" : "Video");
                 int rawTotal = V.Int(r["RawTotal"]), rawBad = V.Int(r["RawBad"]);
@@ -489,17 +499,15 @@ namespace FunStudioTool
             if (ids.Count == 0) { MessageBox.Show(this, "Tick hoặc chọn ít nhất 1 giao dịch.", "Vá dữ liệu"); return; }
             var plans = new List<FillPlan>();
             await Task.Run(() => { foreach (var id in ids) { var pl = Tx.PlanFill(id); if (pl != null) plans.Add(pl); } });
-            var ok = plans.Where(x => x.Donor != null).ToList();
-            var no = plans.Where(x => x.Donor == null).ToList();
-            if (ok.Count == 0) { MessageBox.Show(this, plans.Count == 0 ? "Các giao dịch đã chọn không thiếu PurchaseDuration / EditDuration và không bị null dữ liệu." : string.Join("\r\n", no.Select(x => x.Text)), "Vá dữ liệu"); return; }
-            var text = string.Join("\r\n\r\n", ok.Take(8).Select(x => x.Text)) + (ok.Count > 8 ? $"\r\n\r\n... và {ok.Count - 8} giao dịch nữa" : "");
-            if (no.Count > 0) text += $"\r\n\r\nKhông vá được {no.Count} giao dịch (không có giao dịch bên cạnh đủ dữ liệu).";
-            if (MessageBox.Show(this, $"Vá {ok.Count} giao dịch (sửa DB local, đặt Status = 1 để service BE đẩy lại)?\r\n\r\n{text}", "Vá dữ liệu thiếu", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            var ok = plans;
+            if (ok.Count == 0) { MessageBox.Show(this, "Các giao dịch đã chọn không có PurchaseDuration / EditDuration = 0 (hoặc đã đồng bộ).", "Sửa Duration"); return; }
+            var text = string.Join("\r\n", ok.Take(15).Select(x => x.Text)) + (ok.Count > 15 ? $"\r\n... và {ok.Count - 15} giao dịch nữa" : "");
+            if (MessageBox.Show(this, $"Sửa {ok.Count} giao dịch (sửa DB local: Duration 0 -> 1, Status = 1 để service BE đẩy lại)?\r\n\r\n{text}", "Sửa Duration = 0", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             int done = 0;
             await Task.Run(() => { foreach (var x in ok) { try { if (Tx.ApplyFill(x)) done++; } catch (Exception ex) { Log.Ui($"Vá {x.Code} lỗi: {ex.Message}"); } } });
-            Status($"Đã vá {done} giao dịch.");
+            Status($"Đã sửa {done} giao dịch.");
             await LoadAsync();
-            MessageBox.Show(this, $"Đã vá {done}/{ok.Count} giao dịch, Status -> 1.\r\nService BE sẽ tự đẩy lại các giao dịch tạo trong 5 ngày gần nhất; giao dịch cũ hơn thì bấm Upload.", "Vá dữ liệu");
+            MessageBox.Show(this, $"Đã sửa {done}/{ok.Count} giao dịch, Status -> 1.\r\nService BE sẽ tự đẩy lại các giao dịch tạo trong 5 ngày gần nhất; giao dịch cũ hơn thì bấm Upload.", "Vá dữ liệu");
         }
 
         async Task RenameAsync()
