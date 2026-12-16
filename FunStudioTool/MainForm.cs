@@ -177,7 +177,7 @@ namespace FunStudioTool
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "In Ảnh Funstudio";
+            Text = "Viett Anh Tools";
             Font = Theme.Font; BackColor = Theme.Bg;
             ClientSize = new Size(1360, 820); MinimumSize = new Size(1100, 680);
             StartPosition = FormStartPosition.CenterScreen;

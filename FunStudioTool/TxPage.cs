@@ -31,8 +31,9 @@ namespace FunStudioTool
         const int PageSize = 50;
 
         readonly ComboBox cboStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210, Font = Theme.Font, Margin = new Padding(0, 4, 12, 0) };
-        readonly DateTimePicker dtFrom = new DateTimePicker { Width = 190, Font = Theme.Font, Format = DateTimePickerFormat.Custom, CustomFormat = "dd/MM/yyyy", ShowCheckBox = true, Margin = new Padding(0, 4, 12, 0) };
-        readonly TextBox txtSearch = new TextBox { Width = 240, Font = Theme.Font, Margin = new Padding(0, 4, 12, 0) };
+        readonly DateTimePicker dtTo = new DateTimePicker { Width = 170, Font = Theme.Font, Format = DateTimePickerFormat.Custom, CustomFormat = "dd/MM/yyyy", ShowCheckBox = true, Margin = new Padding(0, 4, 12, 0) };
+        readonly DateTimePicker dtFrom = new DateTimePicker { Width = 170, Font = Theme.Font, Format = DateTimePickerFormat.Custom, CustomFormat = "dd/MM/yyyy", ShowCheckBox = true, Margin = new Padding(0, 4, 12, 0) };
+        readonly TextBox txtSearch = new TextBox { Width = 200, Font = Theme.Font, Margin = new Padding(0, 4, 12, 0) };
         readonly DataGridView grid = new DataGridView();
         readonly CheckBox chkAll = new CheckBox { Size = new Size(16, 16), BackColor = Color.White };
         readonly Label lblCount = new Label { AutoSize = true, Font = Theme.Small, ForeColor = Theme.Muted, Margin = new Padding(4, 10, 0, 0) };
@@ -64,13 +65,14 @@ namespace FunStudioTool
             header.Controls.Add(Theme.Hint("Tick các giao dịch rồi bấm Upload. Tool tự xử lý: đủ file thì đẩy lên Admin, thiếu ảnh thì gen lại, mã trùng thì đổi mã, thiếu video thì gen lại video."));
 
             // Thanh lọc (giống BE: trạng thái · từ ngày · tìm Id)
-            var filter = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, WrapContents = false };
+            var filter = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(0, 46), WrapContents = true, Padding = new Padding(0, 0, 0, 6) };
             foreach (var f in StatusFilters) cboStatus.Items.Add(f.Name);
             cboStatus.SelectedIndex = 0;
             dtFrom.Value = DateTime.Today.AddDays(-6); dtFrom.Checked = true;
+            dtTo.Value = DateTime.Today; dtTo.Checked = true;
             SetCue(txtSearch, "Tìm mã / Id giao dịch...");
             var btnReload = Theme.Btn("⟳  Làm mới", null, 120); btnReload.Height = 32; btnReload.Margin = new Padding(0, 3, 12, 0);
-            filter.Controls.AddRange(new Control[] { Lbl("Trạng thái"), cboStatus, Lbl("Từ ngày"), dtFrom, txtSearch, btnReload, lblCount });
+            filter.Controls.AddRange(new Control[] { Lbl("Trạng thái"), cboStatus, Lbl("Từ ngày"), dtFrom, Lbl("Đến ngày"), dtTo, txtSearch, btnReload, lblCount });
 
             // Bảng
             SetupGrid();
@@ -115,7 +117,8 @@ namespace FunStudioTool
 
             var tip = new ToolTip();
             tip.SetToolTip(btnUpload, "Đẩy các giao dịch đã tick (hoặc dòng đang chọn) lên Admin, tự gen lại ảnh / video / đổi mã trùng khi cần.");
-            tip.SetToolTip(dtFrom, "Bỏ tick ô ngày = mọi ngày");
+            tip.SetToolTip(dtFrom, "Bỏ tick = không giới hạn ngày bắt đầu");
+            tip.SetToolTip(dtTo, "Bỏ tick = đến hiện tại. Chọn Từ ngày = Đến ngày để xem đúng 1 ngày");
             btnCancel.Enabled = false; btnCancel.BackColor = Color.FromArgb(232, 234, 240);
 
             btnReload.Click += async (s, e) => await LoadAsync();
@@ -125,9 +128,12 @@ namespace FunStudioTool
             var dateTimer = new System.Windows.Forms.Timer { Interval = 700 };
             bool calendarOpen = false;
             dateTimer.Tick += async (s, e) => { dateTimer.Stop(); await LoadAsync(); };
-            dtFrom.DropDown += (s, e) => { calendarOpen = true; dateTimer.Stop(); };
-            dtFrom.CloseUp += async (s, e) => { calendarOpen = false; dateTimer.Stop(); await LoadAsync(); };
-            dtFrom.ValueChanged += (s, e) => { if (calendarOpen) return; dateTimer.Stop(); dateTimer.Start(); };
+            foreach (var dt in new[] { dtFrom, dtTo })
+            {
+                dt.DropDown += (s, e) => { calendarOpen = true; dateTimer.Stop(); };
+                dt.CloseUp += async (s, e) => { calendarOpen = false; dateTimer.Stop(); await LoadAsync(); };
+                dt.ValueChanged += (s, e) => { if (calendarOpen) return; dateTimer.Stop(); dateTimer.Start(); };
+            }
             txtSearch.KeyDown += async (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await LoadAsync(); } };
             txtSearch.TextChanged += async (s, e) => { if (txtSearch.Text.Length == 0 || txtSearch.Text.Length >= 3) await LoadAsync(); };
             btnFirst.Click += (s, e) => ShowRows(1);
@@ -242,7 +248,11 @@ namespace FunStudioTool
             var sf = StatusFilters[Math.Max(0, cboStatus.SelectedIndex)];
             if (sf.Where == "MISSING") where += Tx.MissingDataWhere();
             else if (sf.Where.Contains("UploadTransactionQueues") && !Db.TableExists("UploadTransactionQueues")) { } else where += sf.Where;
-            if (dtFrom.Checked && search == "") { where += " AND t.RecordAt >= @from"; p.Add("@from"); p.Add(V.UtcSql(dtFrom.Value.Date)); }
+            // Ngày chọn là giờ VN, RecordAt lưu UTC: lọc [Từ ngày 00:00, Đến ngày + 1 ngày 00:00) giờ VN
+            var dFrom = dtFrom.Value.Date; var dTo = dtTo.Value.Date;
+            if (dtFrom.Checked && dtTo.Checked && dTo < dFrom) { var tmp = dFrom; dFrom = dTo; dTo = tmp; }
+            if (dtFrom.Checked && search == "") { where += " AND t.RecordAt >= @from"; p.Add("@from"); p.Add(V.UtcSql(dFrom)); }
+            if (dtTo.Checked && search == "") { where += " AND t.RecordAt < @to"; p.Add("@to"); p.Add(V.UtcSql(dTo.AddDays(1))); }
             List<Row> rows = null; string error = null; HashSet<string> d = new HashSet<string>();
             bool onlyMissingVideo = sf.Name == "Đếm ngược thiếu video";
             Status("Đang tải danh sách giao dịch...");

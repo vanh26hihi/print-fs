@@ -15,7 +15,7 @@ namespace FunStudioTool
         public LockForm()
         {
             AutoScaleDimensions = new SizeF(96F, 96F); AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "In Ảnh Funstudio"; Font = Theme.Font; BackColor = Theme.Side;
+            Text = "Viett Anh Tools"; Font = Theme.Font; BackColor = Theme.Side;
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen; ClientSize = new Size(900, 640); KeyPreview = true;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
