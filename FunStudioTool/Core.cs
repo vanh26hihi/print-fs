@@ -25,6 +25,7 @@ namespace FunStudioTool
         public static string CameraAppPool = "FS.BackEnd-Devices";
         public static int CameraPort = 8088;
         public static string LoadNote = "";
+        public static bool EventMode = false;   // Sự kiện: TẮT (mặc định) thì mở app phải nhập mật khẩu
 
         public static string SettingsPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FunStudioTool.settings.json");
 
@@ -60,6 +61,7 @@ namespace FunStudioTool
             if (saved.TryGetValue("ExpectedApiUrl", out var e) && e is string es && es != "") ExpectedApiUrl = es;
             if (saved.TryGetValue("CameraAppPool", out var c) && c is string cs && cs != "") CameraAppPool = cs;
             if (saved.TryGetValue("CameraPort", out var p) && p != null) { try { CameraPort = Convert.ToInt32(p); } catch { } }
+            EventMode = saved.TryGetValue("EventMode", out var ev) && ev is bool evb && evb;
         }
 
         public static void Save()
@@ -69,7 +71,7 @@ namespace FunStudioTool
                 var data = new Dictionary<string, object>
                 {
                     ["DeployDir"] = DeployDir, ["BeUrl"] = BeUrl, ["ExpectedApiUrl"] = ExpectedApiUrl,
-                    ["CameraAppPool"] = CameraAppPool, ["CameraPort"] = CameraPort
+                    ["CameraAppPool"] = CameraAppPool, ["CameraPort"] = CameraPort, ["EventMode"] = EventMode
                 };
                 File.WriteAllText(SettingsPath, Json.Pretty(Json.Serialize(data)), new UTF8Encoding(false));
             }

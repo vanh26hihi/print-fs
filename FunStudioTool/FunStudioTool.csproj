@@ -12,8 +12,8 @@
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <Version>1.0.0</Version>
-    <Product>Viett Anh Tools</Product>
-    <AssemblyTitle>Viett Anh Tools</AssemblyTitle>
+    <Product>In Ảnh Funstudio</Product>
+    <AssemblyTitle>In Ảnh Funstudio</AssemblyTitle>
     <DebugType>none</DebugType>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>

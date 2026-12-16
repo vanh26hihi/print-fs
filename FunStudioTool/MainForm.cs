@@ -17,6 +17,15 @@ namespace FunStudioTool
         readonly Label lblInfo = new Label { AutoSize = true, Font = Theme.Small, ForeColor = Theme.Muted, Margin = new Padding(0, 8, 0, 0) };
         readonly Button btnCam = Theme.Btn("Chạy lại cam", Theme.Accent, 180);
         readonly Button btnIis = Theme.Btn("IIS reset", Theme.Blue, 180);
+        readonly Button btnEvent = Theme.Btn("", null, 240);
+
+        void PaintEvent()
+        {
+            btnEvent.Text = Cfg.EventMode ? "●  Sự kiện: ĐANG BẬT" : "○  Sự kiện: ĐANG TẮT";
+            btnEvent.BackColor = Cfg.EventMode ? Theme.Green : Color.FromArgb(232, 234, 240);
+            btnEvent.ForeColor = Cfg.EventMode ? Color.White : Theme.Text;
+            btnEvent.FlatAppearance.MouseOverBackColor = Cfg.EventMode ? ControlPaint.Dark(Theme.Green, 0.05f) : Color.FromArgb(222, 225, 233);
+        }
         public Action<string> Status = s => { };
         public Action Reloaded = () => { };
 
@@ -58,7 +67,21 @@ namespace FunStudioTool
             var btnLog = Theme.Btn("Mở log tool"); var btnBeLog = Theme.Btn("Mở log BE");
             logRow.Controls.Add(btnLog); logRow.Controls.Add(btnBeLog);
 
-            left.Controls.AddRange(new Control[] { camCard, iisCard, logRow }); // Cài đặt ẩn: sửa FunStudioTool.settings.json cạnh exe nếu cần
+            var evCard = new Card { Width = 400, Height = 160, Margin = new Padding(0, 0, 0, 14) };
+            var evFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Card };
+            evFlow.Controls.Add(Theme.Title("Sự kiện"));
+            evFlow.Controls.Add(new Label { Text = "TẮT: mở app phải nhập mật khẩu.  BẬT: mở app không cần nhập mật khẩu.", Font = Theme.Small, ForeColor = Theme.Muted, Width = 360, Height = 40 });
+            btnEvent.TabStop = false;
+            btnEvent.Click += (s, e) =>
+            {
+                if (!Cfg.EventMode && MessageBox.Show(this, "Bật chế độ Sự kiện?\r\n\r\nLần sau mở app sẽ KHÔNG cần nhập mật khẩu.", "Sự kiện", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                Cfg.EventMode = !Cfg.EventMode; Cfg.Save(); PaintEvent(); Status(Cfg.EventMode ? "Đã BẬT chế độ Sự kiện: mở app không cần mật khẩu." : "Đã TẮT chế độ Sự kiện: mở app phải nhập mật khẩu.");
+            };
+            evFlow.Controls.Add(btnEvent);
+            evCard.Controls.Add(evFlow);
+            PaintEvent();
+
+            left.Controls.AddRange(new Control[] { evCard, camCard, iisCard, logRow }); // Cài đặt ẩn: sửa FunStudioTool.settings.json cạnh exe nếu cần
 
             var outCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(14) };
             outCard.Controls.Add(txtOut);
@@ -154,7 +177,7 @@ namespace FunStudioTool
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "Viett Anh Tools - In ảnh & đẩy lại giao dịch";
+            Text = "In Ảnh Funstudio";
             Font = Theme.Font; BackColor = Theme.Bg;
             ClientSize = new Size(1360, 820); MinimumSize = new Size(1100, 680);
             StartPosition = FormStartPosition.CenterScreen;
@@ -300,7 +323,10 @@ namespace FunStudioTool
                 foreach (var c in new[] { "VANHPCVP_20261211_001", "VANHPCVP_20261211_0001", "ABC" }) sb.AppendLine($"NewCode({c}) = {Tx.NewCode(c)}");
                 System.IO.File.WriteAllText(args[1], sb.ToString()); return;
             }
+            if (args.Length >= 2 && args[0] == "--snaplock") { LockForm.SnapTo(args[1]); return; }
             if (args.Length >= 2 && args[0] == "--snap") { Snap(args[1], args.Skip(2).ToArray()); return; }
+            // Sự kiện TẮT: phải nhập mật khẩu (vanh / quoc) mới mở được app
+            if (!Cfg.EventMode) using (var lockForm = new LockForm()) if (lockForm.ShowDialog() != DialogResult.OK) return;
             Application.Run(new MainForm());
         }
     }
