@@ -361,7 +361,7 @@ namespace FunStudioTool
             if (row == null) { d.Action = "Blocked"; d.Summary = "Không tìm thấy giao dịch."; return d; }
             int status = V.Int(row["Status"]);
             bool self = V.Bool(row["IsSelfBooth"]);
-            var rec = V.Date(row["RecordAt"]);
+            var rec = V.Local(row["RecordAt"]);
             d.Lines.Add($"Giao dịch : {row["Code"]}   ({id})");
             d.Lines.Add($"Trạng thái: {StatusText(row["Status"])}  -  {AutoRetryHint(row)}");
             d.Lines.Add($"Loại      : {(self ? "Selfbooth" : "Thường")}{(V.Int(row["CaptureMode"]) == 1 ? ", có video" : "")}   Layout {row["LayoutId"]}   Ngày {(rec.HasValue ? rec.Value.ToString("yyyy-MM-dd HH:mm") : V.Str(row["RecordAt"]))}");
@@ -400,6 +400,12 @@ namespace FunStudioTool
                     d.Lines.Add($"MÃ TRÙNG: {row["Code"]} cũng là mã của {same.Count} giao dịch khác: " + string.Join(", ", same.Select(o => $"{o["Id"]} ({StatusText(o["Status"])})")));
                     d.Lines.Add(d.RenameCode ? $"  -> Sẽ đổi mã giao dịch này thành {NewCode(V.Str(row["Code"]))} rồi mới đẩy." : "  -> Giao dịch này giữ mã (đã lên Admin hoặc là dòng cũ hơn).");
                 }
+            }
+            var fill = PlanFill(id);
+            if (fill != null)
+            {
+                d.Lines.Add("");
+                d.Lines.Add("THIẾU DỮ LIỆU (thường là lý do không lên Admin): " + fill.Text);
             }
             d.Video = Video(row);
             if (d.Video.Missing)
@@ -448,6 +454,14 @@ namespace FunStudioTool
         // Làm đúng việc chẩn đoán gợi ý. Ảnh gốc chỉ đưa về Pending, người gọi gọi BE upload-image 1 lần.
         public static Outcome AutoFix(string id, CancellationToken ct, Action<string> status)
         {
+            // Thiếu PurchaseDuration / EditDuration hoặc null cả dòng: vá từ giao dịch bên cạnh, Status -> 1
+            string filled = "";
+            var fp = PlanFill(id);
+            if (fp != null)
+            {
+                if (fp.Donor == null) return new Outcome { Ok = false, Skipped = true, Message = "Không vá được: " + fp.Text };
+                if (ApplyFill(fp)) filled = $"vá dữ liệu từ {V.Str(fp.Donor["Code"])} ({string.Join(", ", fp.Changes.Select(c => c.Col))}), Status -> 1  |  ";
+            }
             var d = Diagnose(id);
             var r = new Outcome { Ok = true, Message = d.Summary };
             string renamed = "";
@@ -456,7 +470,10 @@ namespace FunStudioTool
             {
                 case "RegenVideo": r = RegenVideo(id, ct, status); break;
                 case "None": r.Skipped = true; break;
-                case "Blocked": r.Ok = false; r.Skipped = true; r.Message = "Không xử lý được: " + d.Summary; break;
+                case "Blocked":
+                    if (filled != "") { r.Ok = true; r.Message = "Service BE sẽ tự đẩy lại (giao dịch tạo trong 5 ngày gần nhất). Chưa đẩy ảnh được: " + d.Summary; }
+                    else { r.Ok = false; r.Skipped = true; r.Message = "Không xử lý được: " + d.Summary; }
+                    break;
                 case "Push": r = Push(id, ct, status); break;
                 case "RegenPush":
                     var regen = Regen(id);
@@ -471,7 +488,7 @@ namespace FunStudioTool
                 var code = RenameCode(id);
                 r.Message += $"  |  Admin báo trùng mã: đã đổi mã thành {code}. Service FSAsyncTransaction sẽ tạo lại giao dịch trên Admin ở lượt sau (vài phút), hoặc bấm Tự xử lý lần nữa.";
             }
-            r.Message = renamed + r.Message;
+            r.Message = filled + renamed + r.Message;
             if (d.RawBad > 0) { r.RawReset = ResetQueue(id); r.Message += $"  |  {r.RawReset} ảnh gốc -> chờ đẩy"; }
             return r;
         }

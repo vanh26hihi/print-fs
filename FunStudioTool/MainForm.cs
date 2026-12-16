@@ -273,6 +273,15 @@ namespace FunStudioTool
             Db.Init();
             if (args.Length >= 3 && args[0] == "--json") { args[1] = V.Str(Db.One("SELECT Id FROM Transactions WHERE Id LIKE @x ORDER BY RecordAt DESC LIMIT 1", "@x", args[1] + "%")?["Id"]); var b = Tx.Build(args[1], "ProcessVideo"); var bi = Tx.Build(args[1], "ProcessImage"); System.IO.File.WriteAllText(args[2], Json.Pretty(b.Json) + "\r\n---- notes\r\n" + string.Join("\r\n", b.Notes) + "\r\n---- processimage\r\n" + Json.Pretty(bi.Json) + "\r\n---- print\r\n" + Json.Pretty(Tx.PrintBody(args[1], 2).Json)); return; }
             if (args.Length >= 2 && args[0] == "--elevtest") { var r = Elevated.Run("Write-Host \"64bit=$([Environment]::Is64BitProcess)\"; Import-Module WebAdministration; Write-Host \"webadmin=$([bool](Get-Module WebAdministration))\"", false); System.IO.File.WriteAllText(args[1], r.Ran + "\r\n" + r.Output); return; }
+            if (args.Length >= 3 && args[0] == "--fill")
+            {
+                Cfg.DbPath = args[1]; Db.Init();
+                var sb = new System.Text.StringBuilder();
+                var rows = Db.Query("SELECT Id FROM Transactions t WHERE 1=1" + Tx.MissingDataWhere() + " ORDER BY rowid");
+                sb.AppendLine("Thieu du lieu: " + rows.Count);
+                foreach (var r in rows) { var pl = Tx.PlanFill(V.Str(r["Id"])); if (pl == null) continue; sb.AppendLine(pl.Text); if (args.Length > 3 && args[3] == "apply") sb.AppendLine("  apply=" + Tx.ApplyFill(pl)); }
+                System.IO.File.WriteAllText(args[2], sb.ToString()); return;
+            }
             if (args.Length >= 2 && args[0] == "--check")
             {
                 var sb = new System.Text.StringBuilder();

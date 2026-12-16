@@ -82,7 +82,7 @@ namespace FunStudioTool
             // Cột 1: danh sách giao dịch
             var listCard = new Card { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 14, 0) };
             cboDate.Items.AddRange(new object[] { "Hôm nay", "3 ngày", "7 ngày", "30 ngày", "Mọi ngày" });
-            cboDate.SelectedIndex = 2;
+            cboDate.SelectedIndex = 4;
             var top = new TableLayoutPanel { Dock = DockStyle.Top, Height = 36, ColumnCount = 2, BackColor = Theme.Card };
             top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             top.Controls.Add(txtSearch, 0, 0); top.Controls.Add(cboDate, 1, 0);
@@ -149,7 +149,7 @@ namespace FunStudioTool
             using (var b = new SolidBrush(sel ? Color.FromArgb(253, 236, 242) : Color.White)) g.FillRectangle(b, e.Bounds);
             if (sel) using (var b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, e.Bounds.X, e.Bounds.Y, 4, e.Bounds.Height);
             using (var pen = new Pen(Color.FromArgb(238, 240, 245))) g.DrawLine(pen, e.Bounds.X, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
-            var d = V.Date(r["RecordAt"]);
+            var d = V.Local(r["RecordAt"]);
             int x = e.Bounds.X + 14, w = e.Bounds.Width - 24;
             TextRenderer.DrawText(g, V.Str(r["Code"]), Theme.Bold, new Rectangle(x, e.Bounds.Y + 5, w, 26), Theme.Text, TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             var kind = Paper(r) + "  ·  layout " + r["LayoutId"];
@@ -169,14 +169,13 @@ namespace FunStudioTool
                 {
                     string where = "WHERE IFNULL(t.LayoutId, 0) > 0"; var p = new List<object>();
                     if (search != "") { where += " AND (t.Id LIKE @s OR t.Code LIKE @s)"; p.Add("@s"); p.Add("%" + search + "%"); }
-                    else if (days >= 0) { where += " AND t.RecordAt >= @f"; p.Add("@f"); p.Add(DateTime.Today.AddDays(-days).ToString("yyyy-MM-dd")); }
+                    else if (days >= 0) { where += " AND t.RecordAt >= @f"; p.Add("@f"); p.Add(V.UtcSql(DateTime.Today.AddDays(-days))); }
                     result = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.IsPrintingMatte, (SELECT l.FrameId FROM Layouts l WHERE l.Id = t.LayoutId) AS PaperFrame FROM Transactions t {where} ORDER BY t.RecordAt DESC LIMIT 500", p.ToArray());
                     result = result.Where(r => File.Exists(ImagePath(r))).ToList();
                 }
                 catch { result = new List<Row>(); }
             });
             // Không có giao dịch trong khoảng ngày: tự mở rộng
-            if (result.Count == 0 && search == "" && cboDate.SelectedIndex < 4) { cboDate.SelectedIndex++; return; }
             var keep = current == null ? null : V.Str(current["Id"]);
             rows = result;
             list.BeginUpdate(); list.Items.Clear(); foreach (var r in rows) list.Items.Add(V.Str(r["Code"])); list.EndUpdate();
@@ -217,7 +216,7 @@ namespace FunStudioTool
             if (v != version) { img?.Dispose(); return; }
             SetPreview(img);
             var kind = "Khổ " + Paper(row);
-            lblPvInfo.Text = $"{kind}  ·  layout {row["LayoutId"]}  ·  {full.Width}x{full.Height}  ·  {V.Date(row["RecordAt"])?.ToString("dd/MM/yyyy HH:mm")}  ·  {TxStatus.Text(V.Int(row["Status"]))}";
+            lblPvInfo.Text = $"{kind}  ·  layout {row["LayoutId"]}  ·  {full.Width}x{full.Height}  ·  {V.Local(row["RecordAt"])?.ToString("dd/MM/yyyy HH:mm")}  ·  {TxStatus.Text(V.Int(row["Status"]))}";
             lblPackages.Text = packages == null ? "" : "Selfbooth: BE in theo gói chụp đã lưu:\r\n" + (packages == "" ? "(không có gói chụp, không in được)" : packages);
             lblPackages.Height = packages == null ? 0 : 20 + 18 * Math.Max(1, packages.Split('\n').Length);
             UpdateUi();

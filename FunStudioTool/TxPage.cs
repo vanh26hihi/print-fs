@@ -24,6 +24,7 @@ namespace FunStudioTool
             ("Đã đồng bộ", " AND t.Status = 4"),
             ("Selfbooth", " AND t.IsSelfBooth = 1"),
             ("Đếm ngược thiếu video", " AND t.CaptureMode = 1"),
+            ("Thiếu dữ liệu (Duration 0 / null)", "MISSING"),
             ("Trùng mã giao dịch", " AND t.Code IN (SELECT Code FROM Transactions WHERE IFNULL(Code, '') <> '' GROUP BY Code HAVING COUNT(*) > 1)"),
             ("Ảnh gốc selfbooth lỗi", " AND EXISTS (SELECT 1 FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3))"),
         };
@@ -102,6 +103,7 @@ namespace FunStudioTool
             menu.Items.Add("Gen lại ảnh + đẩy", null, async (s, e) => await BatchAsync("Regen"));
             menu.Items.Add("Gen lại video đếm ngược", null, async (s, e) => await BatchAsync("Video"));
             menu.Items.Add("Sửa mã giao dịch trùng (001 → 0001)", null, async (s, e) => await RenameAsync());
+            menu.Items.Add("Vá dữ liệu thiếu (Duration 0 / null) từ giao dịch bên cạnh", null, async (s, e) => await FillAsync());
             menu.Items.Add("Đẩy lại ảnh gốc selfbooth", null, async (s, e) => await RawAsync());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("In lại giao dịch đang chọn", null, async (s, e) => await PrintAsync());
@@ -229,8 +231,9 @@ namespace FunStudioTool
             var search = txtSearch.Text.Trim();
             if (search != "") { where += " AND (t.Id LIKE @s OR t.Code LIKE @s)"; p.Add("@s"); p.Add("%" + search + "%"); }
             var sf = StatusFilters[Math.Max(0, cboStatus.SelectedIndex)];
-            if (sf.Where.Contains("UploadTransactionQueues") && !Db.TableExists("UploadTransactionQueues")) { } else where += sf.Where;
-            if (dtFrom.Checked && search == "") { where += " AND t.RecordAt >= @from"; p.Add("@from"); p.Add(dtFrom.Value.Date.ToString("yyyy-MM-dd")); }
+            if (sf.Where == "MISSING") where += Tx.MissingDataWhere();
+            else if (sf.Where.Contains("UploadTransactionQueues") && !Db.TableExists("UploadTransactionQueues")) { } else where += sf.Where;
+            if (dtFrom.Checked && search == "") { where += " AND t.RecordAt >= @from"; p.Add("@from"); p.Add(V.UtcSql(dtFrom.Value.Date)); }
             List<Row> rows = null; string error = null; HashSet<string> d = new HashSet<string>();
             bool onlyMissingVideo = sf.Name == "Đếm ngược thiếu video";
             Status("Đang tải danh sách giao dịch...");
@@ -241,7 +244,7 @@ namespace FunStudioTool
                     var raw = Db.TableExists("UploadTransactionQueues")
                         ? ", (SELECT COUNT(*) FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id) AS RawTotal, (SELECT COUNT(*) FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3)) AS RawBad"
                         : ", 0 AS RawTotal, 0 AS RawBad";
-                    rows = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.CaptureMode, t.CreatedTime{raw} FROM Transactions t{where} ORDER BY t.RecordAt DESC LIMIT 5000", p.ToArray());
+                    rows = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.CaptureMode, t.CreatedTime, t.PurchaseDuration, t.EditDuration{raw} FROM Transactions t{where} ORDER BY t.RecordAt DESC LIMIT 5000", p.ToArray());
                     foreach (var r in rows) r["Mp4Missing"] = V.Int(r["CaptureMode"]) == 1 && Tx.Mp4Missing(V.Str(r["Id"]));
                     if (onlyMissingVideo) rows = rows.Where(r => (bool)r["Mp4Missing"]).ToList();
                     d = Tx.DuplicateCodes();
@@ -268,10 +271,11 @@ namespace FunStudioTool
             foreach (var r in allRows.Skip((page - 1) * PageSize).Take(PageSize))
             {
                 var id = V.Str(r["Id"]);
-                var date = V.Date(r["RecordAt"]);
+                var date = V.Local(r["RecordAt"]);
                 var note = new List<string>();
                 bool dup = dups.Contains(V.Str(r["Code"]));
                 if (dup) note.Add("⚠ Trùng mã");
+                if (Tx.MissingData(r)) note.Add(!V.Has(r["LayoutId"]) && !V.Has(r["FrameId"]) ? "⚠ Null dữ liệu" : "⚠ Duration 0/null");
                 if (V.Bool(r["IsSelfBooth"])) note.Add("Selfbooth");
                 if (V.Int(r["CaptureMode"]) == 1) note.Add((bool)r["Mp4Missing"] ? "⚠ Thiếu video" : "Video");
                 int rawTotal = V.Int(r["RawTotal"]), rawBad = V.Int(r["RawBad"]);
@@ -476,6 +480,26 @@ namespace FunStudioTool
             SetBusy(false);
             await LoadAsync();
             MessageBox.Show(this, $"Đã đẩy lại {changed} file.\r\n{okCount}/{plan.Count} giao dịch hết lỗi, còn {still} file lỗi.", "Xong");
+        }
+
+        async Task FillAsync()
+        {
+            if (busy) return;
+            var ids = TargetIds();
+            if (ids.Count == 0) { MessageBox.Show(this, "Tick hoặc chọn ít nhất 1 giao dịch.", "Vá dữ liệu"); return; }
+            var plans = new List<FillPlan>();
+            await Task.Run(() => { foreach (var id in ids) { var pl = Tx.PlanFill(id); if (pl != null) plans.Add(pl); } });
+            var ok = plans.Where(x => x.Donor != null).ToList();
+            var no = plans.Where(x => x.Donor == null).ToList();
+            if (ok.Count == 0) { MessageBox.Show(this, plans.Count == 0 ? "Các giao dịch đã chọn không thiếu PurchaseDuration / EditDuration và không bị null dữ liệu." : string.Join("\r\n", no.Select(x => x.Text)), "Vá dữ liệu"); return; }
+            var text = string.Join("\r\n\r\n", ok.Take(8).Select(x => x.Text)) + (ok.Count > 8 ? $"\r\n\r\n... và {ok.Count - 8} giao dịch nữa" : "");
+            if (no.Count > 0) text += $"\r\n\r\nKhông vá được {no.Count} giao dịch (không có giao dịch bên cạnh đủ dữ liệu).";
+            if (MessageBox.Show(this, $"Vá {ok.Count} giao dịch (sửa DB local, đặt Status = 1 để service BE đẩy lại)?\r\n\r\n{text}", "Vá dữ liệu thiếu", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            int done = 0;
+            await Task.Run(() => { foreach (var x in ok) { try { if (Tx.ApplyFill(x)) done++; } catch (Exception ex) { Log.Ui($"Vá {x.Code} lỗi: {ex.Message}"); } } });
+            Status($"Đã vá {done} giao dịch.");
+            await LoadAsync();
+            MessageBox.Show(this, $"Đã vá {done}/{ok.Count} giao dịch, Status -> 1.\r\nService BE sẽ tự đẩy lại các giao dịch tạo trong 5 ngày gần nhất; giao dịch cũ hơn thì bấm Upload.", "Vá dữ liệu");
         }
 
         async Task RenameAsync()

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
@@ -160,6 +160,9 @@ namespace FunStudioTool
             if (v is DateTime dt) return dt;
             return DateTime.TryParse(Str(v), CultureInfo.InvariantCulture, DateTimeStyles.None, out var r) ? r : (DateTime?)null;
         }
+        // BE lưu RecordAt / CreatedTime theo giờ UTC (DateTime.UtcNow): đổi sang giờ máy để hiển thị, và ngược lại khi lọc
+        public static DateTime? Local(object v) { var d = Date(v); return d.HasValue ? DateTime.SpecifyKind(d.Value, DateTimeKind.Utc).ToLocalTime() : (DateTime?)null; }
+        public static string UtcSql(DateTime local) => DateTime.SpecifyKind(local, DateTimeKind.Local).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss");
         public static bool Has(object v) => v != null && !(v is DBNull) && Str(v) != "";
     }
 
