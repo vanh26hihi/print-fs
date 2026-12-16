@@ -154,7 +154,7 @@ namespace FunStudioTool
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "FunStudio Tool - In ảnh & đẩy lại giao dịch";
+            Text = "Viett Anh Tools - In ảnh & đẩy lại giao dịch";
             Font = Theme.Font; BackColor = Theme.Bg;
             ClientSize = new Size(1360, 820); MinimumSize = new Size(1100, 680);
             StartPosition = FormStartPosition.CenterScreen;
@@ -162,7 +162,7 @@ namespace FunStudioTool
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             var side = new Panel { Dock = DockStyle.Left, Width = 230, BackColor = Theme.Side };
-            var logo = new Label { Dock = DockStyle.Top, Height = 92, Text = "FunStudio", Font = new Font("Segoe UI Semibold", 18f), ForeColor = Color.White, Padding = new Padding(20, 24, 0, 0) };
+            var logo = new Label { Dock = DockStyle.Top, Height = 92, Text = "Viett Anh Tools", Font = new Font("Segoe UI Semibold", 16f), ForeColor = Color.White, Padding = new Padding(20, 24, 0, 0) };
             var sub = new Label { Dock = DockStyle.Top, Height = 40, Text = "Tool in ảnh · đẩy giao dịch", Font = Theme.Small, ForeColor = Color.FromArgb(150, 156, 175), Padding = new Padding(22, 0, 0, 0) };
             var accentBar = new Panel { Dock = DockStyle.Top, Height = 3, BackColor = Theme.Accent };
             nav = new[] { NavButton("🖨   In ảnh"), NavButton("⇪   Đẩy lại giao dịch"), NavButton("⚙   Công cụ") };
