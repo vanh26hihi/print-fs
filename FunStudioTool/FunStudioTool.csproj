@@ -9,6 +9,7 @@
     <AssemblyName>FunStudioTool</AssemblyName>
     <RootNamespace>FunStudioTool</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <Version>1.0.0</Version>
     <Product>Viett Anh Tools</Product>
@@ -20,5 +21,6 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Net.Http" />
+    <EmbeddedResource Include="Assets\logo.png" LogicalName="logo.png" />
   </ItemGroup>
 </Project>

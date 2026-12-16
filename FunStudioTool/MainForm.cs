@@ -162,7 +162,11 @@ namespace FunStudioTool
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             var side = new Panel { Dock = DockStyle.Left, Width = 230, BackColor = Theme.Side };
-            var logo = new Label { Dock = DockStyle.Top, Height = 92, Text = "Funstudio Tools", Font = new Font("Segoe UI Semibold", 16f), ForeColor = Color.White, Padding = new Padding(20, 24, 0, 0) };
+            var logo = new Panel { Dock = DockStyle.Top, Height = 124, BackColor = Theme.Side };
+            var logoPic = new PictureBox { Location = new Point(20, 20), Size = new Size(84, 58), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Side };
+            try { using (var st = typeof(MainForm).Assembly.GetManifestResourceStream("logo.png")) if (st != null) logoPic.Image = Image.FromStream(st); } catch { }
+            var logoText = new Label { Location = new Point(18, 84), AutoSize = true, Text = "Funstudio Tools", Font = new Font("Segoe UI Semibold", 15f), ForeColor = Color.White, BackColor = Theme.Side };
+            logo.Controls.Add(logoPic); logo.Controls.Add(logoText);
             var sub = new Label { Dock = DockStyle.Top, Height = 40, Text = "Tool in ảnh · đẩy giao dịch", Font = Theme.Small, ForeColor = Color.FromArgb(150, 156, 175), Padding = new Padding(22, 0, 0, 0) };
             var accentBar = new Panel { Dock = DockStyle.Top, Height = 3, BackColor = Theme.Accent };
             nav = new[] { NavButton("🖨   In ảnh"), NavButton("⇪   Đẩy lại giao dịch"), NavButton("⚙   Công cụ") };
