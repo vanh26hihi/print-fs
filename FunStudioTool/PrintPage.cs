@@ -57,7 +57,11 @@ namespace FunStudioTool
                 zoneTable.Controls.Add(zones[i], 0, i);
             }
             var srcTitle = new Label { Text = "1 · Ảnh cần in", Font = Theme.H2, Dock = DockStyle.Top, Height = 32 };
+            var btnFromDb = Theme.Btn("🗂  Lấy ảnh từ giao dịch...", null);
+            btnFromDb.Dock = DockStyle.Bottom; btnFromDb.AutoSize = false; btnFromDb.Height = 40;
+            btnFromDb.Click += (s, e) => PickFromDb();
             srcCard.Controls.Add(zoneTable);
+            srcCard.Controls.Add(btnFromDb);
             srcCard.Controls.Add(srcTitle);
 
             // Cột 2: xem trước
@@ -149,6 +153,24 @@ namespace FunStudioTool
                 catch (Exception ex) { MessageBox.Show(this, "Không mở được ảnh " + imgs[i] + "\r\n" + ex.Message, "In ảnh"); }
             }
             RefreshAll(target == 0);
+        }
+
+        void PickFromDb()
+        {
+            if (!Db.Ready) { MessageBox.Show(this, "Chưa đọc được DB của BE: " + Db.Error, "Lấy ảnh"); return; }
+            using (var dlg = new DbImagePicker())
+            {
+                if (dlg.ShowDialog(FindForm()) != DialogResult.OK || dlg.SelectedPath == null) return;
+                // Ảnh in của giao dịch: chọn sẵn khổ + layout của giao dịch (FrameId 1 = 2x6, 2 = 4x6)
+                if (dlg.SelectedFrameId == 1 || dlg.SelectedFrameId == 2) segSize.SetSelected(dlg.SelectedFrameId == 1 ? 0 : 1);
+                int target = Is2x6 && zones[0].Image != null && zones[1].Image == null ? 1 : 0;
+                AddFiles(new[] { dlg.SelectedPath }, target);
+                if (dlg.SelectedLayoutId > 0)
+                {
+                    int idx = layouts.FindIndex(l => l.Id == dlg.SelectedLayoutId);
+                    if (idx >= 0) cboLayout.SelectedIndex = idx;
+                }
+            }
         }
 
         public void Paste()

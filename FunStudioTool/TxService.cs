@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -9,7 +9,7 @@ namespace FunStudioTool
 {
     public class Outcome
     {
-        public bool Ok, Skipped; public string Message = ""; public int Status; public int RawReset;
+        public bool Ok, Skipped, DuplicateCode; public string Message = ""; public int Status; public int RawReset;
         public List<string> Notes = new List<string>(); public ApiResult Result;
     }
 
@@ -28,7 +28,8 @@ namespace FunStudioTool
 
     public class Diagnosis
     {
-        public string Action = "None"; // None, Push, RegenPush, Blocked
+        public string Action = "None"; // None, Push, RegenPush, RegenVideo, Blocked
+        public bool RenameCode; public VideoInfo Video;
         public string Summary = ""; public List<string> Lines = new List<string>(); public int RawBad;
     }
 
@@ -39,7 +40,7 @@ namespace FunStudioTool
     //  - selfbooth: processvideo gửi kèm gói chụp, nếu không BE xoá hết gói chụp local
     //  - sticker trùng chỉ gửi 1 lần, processimage chỉ gửi sticker còn file
     //  - thời gian từng bước = 0 thì gửi 1 (Admin bắt buộc > 0)
-    public static class Tx
+    public static partial class Tx
     {
         public static string StatusText(object status)
         {
@@ -293,7 +294,7 @@ namespace FunStudioTool
             Be.Post(api == "ProcessImage" ? "api/file/processimage" : "api/file/processvideo", json, api);
 
         // Giao dịch video: BE gen video ở nền rồi mới đẩy lên, chờ Status 4
-        static Row WaitSynced(string id, int seconds, CancellationToken ct, Action<string> status)
+        public static Row WaitSynced(string id, int seconds, CancellationToken ct, Action<string> status)
         {
             var row = GetRow(id);
             var deadline = DateTime.Now.AddSeconds(seconds);
@@ -320,15 +321,18 @@ namespace FunStudioTool
             var check = UploadCheck(b.Row, b.ListImages);
             if (check.Blocking.Count > 0) return new Outcome { Skipped = true, Message = "Thiếu file: " + string.Join(", ", check.Blocking) + ". Dùng 'Gen lại + đẩy'." };
 
+            long logOff = BeLogSize();
             var res = Call("ProcessVideo", b.Json);
             if (!res.Ok) return new Outcome { Message = $"processvideo lỗi {res.Code}: {res.Body}", Result = res, Notes = b.Notes };
             var after = GetRow(id);
             if (after != null && V.Int(after["Status"]) != 4 && V.Int(after["CaptureMode"]) == 1) after = WaitSynced(id, 180, ct, status);
             int st = after == null ? 0 : V.Int(after["Status"]);
+            var newLog = st == 4 ? "" : BeLogSince(logOff);
+            var errors = ErrorLines(newLog);
             return new Outcome
             {
-                Ok = st == 4, Status = st, Result = res, Notes = b.Notes,
-                Message = st == 4 ? "Đã lên Admin." : $"Chưa lên Admin ({StatusText(st)}). Xem log BE C:\\log\\FunStudio\\{DateTime.Now:yyyy.MM.dd}.log"
+                Ok = st == 4, Status = st, Result = res, Notes = b.Notes, DuplicateCode = st != 4 && LooksLikeDuplicateCode(newLog),
+                Message = st == 4 ? "Đã lên Admin." : $"Chưa lên Admin ({StatusText(st)})." + (errors != "" ? "  Log BE: " + errors : $" Xem log BE {BeLogPath}")
             };
         }
 
@@ -387,6 +391,24 @@ namespace FunStudioTool
                 }
             }
 
+            if (V.Str(row["Code"]) != "")
+            {
+                d.RenameCode = ShouldRenameCode(row, out var same);
+                if (same.Count > 0)
+                {
+                    d.Lines.Add("");
+                    d.Lines.Add($"MÃ TRÙNG: {row["Code"]} cũng là mã của {same.Count} giao dịch khác: " + string.Join(", ", same.Select(o => $"{o["Id"]} ({StatusText(o["Status"])})")));
+                    d.Lines.Add(d.RenameCode ? $"  -> Sẽ đổi mã giao dịch này thành {NewCode(V.Str(row["Code"]))} rồi mới đẩy." : "  -> Giao dịch này giữ mã (đã lên Admin hoặc là dòng cũ hơn).");
+                }
+            }
+            d.Video = Video(row);
+            if (d.Video.Missing)
+            {
+                d.Lines.Add("");
+                d.Lines.Add(d.Video.CanRegen ? $"VIDEO: chụp đếm ngược nhưng chưa có {id}.mp4, có đủ {d.Video.Avis.Count} file .avi -> gen lại được."
+                                             : $"VIDEO: chụp đếm ngược nhưng chưa có {id}.mp4 và thiếu {d.Video.MissingAvi.Count}/{d.Video.Avis.Count} file .avi -> không gen lại được.");
+            }
+
             var b = Build(id, "ProcessVideo");
             var check = UploadCheck(row, b.ListImages);
             d.Lines.Add("");
@@ -395,6 +417,7 @@ namespace FunStudioTool
             var notes = b.Notes.Where(n => !n.Contains("= 0 trong DB")).ToList();
             if (notes.Count > 0) { d.Lines.Add("Ghi chú:"); d.Lines.AddRange(notes.Select(n => "  - " + n)); }
 
+            if (status == 4 && d.Video.CanRegen) { d.Action = "RegenVideo"; d.Summary = "Đã lên Admin nhưng thiếu video đếm ngược: gen lại video."; return d; }
             if (status == 4) { d.Summary = d.RawBad > 0 ? $"Đã lên Admin. Còn {d.RawBad} ảnh gốc selfbooth cần đẩy lại." : "Đã lên Admin, không cần làm gì."; return d; }
             if (b.ListImages.Count == 0) { d.Action = "Blocked"; d.Summary = "Không có danh sách ảnh trong DB, không gen / đẩy được."; return d; }
             if (self)
@@ -402,7 +425,13 @@ namespace FunStudioTool
                 var problems = PackageProblems(Packages(id));
                 if (problems.Count > 0) { d.Action = "Blocked"; d.Summary = "Gói chụp không hợp lệ, BE sẽ từ chối: " + string.Join(" ", problems); return d; }
             }
-            if (check.Blocking.Count == 0) { d.Action = "Push"; d.Summary = "Đủ file: chỉ cần đẩy lên Admin."; return d; }
+            if (check.Blocking.Count == 0)
+            {
+                d.Action = "Push";
+                d.Summary = d.Video.CanRegen ? "Thiếu video đếm ngược: đẩy lại, BE gen video rồi mới lên Admin." : "Đủ file: chỉ cần đẩy lên Admin.";
+                if (d.RenameCode) d.Summary = "Mã trùng: đổi mã rồi đẩy. " + d.Summary;
+                return d;
+            }
             var missingVideo = check.Blocking.Where(m => m.EndsWith(".mp4") && !m.EndsWith("_VideoGif.mp4")).ToList();
             if (missingVideo.Count > 0) { d.Action = "Blocked"; d.Summary = $"Thiếu video {string.Join(", ", missingVideo)} và không đủ .avi để BE gen lại."; return d; }
             if (b.ThemeDetailId == 0 && b.FrameId != 9) { d.Action = "Blocked"; d.Summary = "Thiếu ảnh nhưng layout + theme không có trong LayoutThemes, processimage sẽ lỗi."; return d; }
@@ -421,8 +450,11 @@ namespace FunStudioTool
         {
             var d = Diagnose(id);
             var r = new Outcome { Ok = true, Message = d.Summary };
+            string renamed = "";
+            if (d.RenameCode && d.Action != "Blocked") renamed = $"đổi mã -> {RenameCode(id)}  |  ";
             switch (d.Action)
             {
+                case "RegenVideo": r = RegenVideo(id, ct, status); break;
                 case "None": r.Skipped = true; break;
                 case "Blocked": r.Ok = false; r.Skipped = true; r.Message = "Không xử lý được: " + d.Summary; break;
                 case "Push": r = Push(id, ct, status); break;
@@ -434,6 +466,12 @@ namespace FunStudioTool
                     r.Message = $"gen ảnh: {regen.Message}  ->  {pm}";
                     break;
             }
+            if (r.DuplicateCode && renamed == "")
+            {
+                var code = RenameCode(id);
+                r.Message += $"  |  Admin báo trùng mã: đã đổi mã thành {code}. Service FSAsyncTransaction sẽ tạo lại giao dịch trên Admin ở lượt sau (vài phút), hoặc bấm Tự xử lý lần nữa.";
+            }
+            r.Message = renamed + r.Message;
             if (d.RawBad > 0) { r.RawReset = ResetQueue(id); r.Message += $"  |  {r.RawReset} ảnh gốc -> chờ đẩy"; }
             return r;
         }

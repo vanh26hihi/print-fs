@@ -250,6 +250,10 @@ namespace FunStudioTool
                     await System.Threading.Tasks.Task.Delay(page == 1 ? 4000 : 1500);
                     using (var bmp = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height)); bmp.Save(System.IO.Path.Combine(dir, "page" + page + ".png")); }
                 }
+                var picker = new DbImagePicker(); picker.Show(f);
+                await System.Threading.Tasks.Task.Delay(4000);
+                using (var bmp = new Bitmap(picker.Width, picker.Height)) { picker.DrawToBitmap(bmp, new Rectangle(0, 0, picker.Width, picker.Height)); bmp.Save(System.IO.Path.Combine(dir, "picker.png")); }
+                picker.Close();
                 f.Close();
             };
             Application.Run(f);
@@ -265,6 +269,20 @@ namespace FunStudioTool
             Cfg.Load();
             Db.Init();
             if (args.Length >= 3 && args[0] == "--json") { args[1] = V.Str(Db.One("SELECT Id FROM Transactions WHERE Id LIKE @x ORDER BY RecordAt DESC LIMIT 1", "@x", args[1] + "%")?["Id"]); var b = Tx.Build(args[1], "ProcessVideo"); var bi = Tx.Build(args[1], "ProcessImage"); System.IO.File.WriteAllText(args[2], Json.Pretty(b.Json) + "\r\n---- notes\r\n" + string.Join("\r\n", b.Notes) + "\r\n---- processimage\r\n" + Json.Pretty(bi.Json) + "\r\n---- print\r\n" + Json.Pretty(Tx.PrintBody(args[1], 2).Json)); return; }
+            if (args.Length >= 2 && args[0] == "--check")
+            {
+                var sb = new System.Text.StringBuilder();
+                var dups = Tx.DuplicateCodes();
+                sb.AppendLine("Ma trung: " + dups.Count + "  " + string.Join(", ", dups.Take(10)));
+                foreach (var code in dups.Take(5)) foreach (var r in Db.Query("SELECT Id, Code, Status, RecordAt FROM Transactions WHERE Code = @c ORDER BY RecordAt", "@c", code))
+                { var full = Tx.GetRow(V.Str(r["Id"])); sb.AppendLine($"  {r["Code"]} {r["Id"]} st={r["Status"]} {r["RecordAt"]} doiMa={Tx.ShouldRenameCode(full, out _)} -> {Tx.NewCode(V.Str(r["Code"]))}"); }
+                var cd = Db.Query("SELECT * FROM Transactions WHERE CaptureMode = 1 ORDER BY RecordAt DESC LIMIT 2000");
+                var miss = cd.Where(r => Tx.Video(r).Missing).ToList();
+                sb.AppendLine($"Dem nguoc: {cd.Count}, thieu mp4: {miss.Count}, gen lai duoc: {miss.Count(r => Tx.Video(r).CanRegen)}");
+                foreach (var r in miss.Take(5)) { var v = Tx.Video(r); sb.AppendLine($"  {r["Code"]} st={r["Status"]} avi={v.Avis.Count} thieuAvi={v.MissingAvi.Count} -> {Tx.Diagnose(V.Str(r["Id"])).Action}"); }
+                foreach (var c in new[] { "VANHPCVP_20261211_001", "VANHPCVP_20261211_0001", "ABC" }) sb.AppendLine($"NewCode({c}) = {Tx.NewCode(c)}");
+                System.IO.File.WriteAllText(args[1], sb.ToString()); return;
+            }
             if (args.Length >= 2 && args[0] == "--snap") { Snap(args[1], args.Skip(2).ToArray()); return; }
             Application.Run(new MainForm());
         }

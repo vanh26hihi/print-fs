@@ -21,6 +21,8 @@ namespace FunStudioTool
             ("1 · Mới tạo", " AND t.Status = 1"),
             ("4 · Đã lên Admin", " AND t.Status = 4"),
             ("Selfbooth", " AND t.IsSelfBooth = 1"),
+            ("Đếm ngược thiếu video", " AND t.CaptureMode = 1"),
+            ("Trùng mã giao dịch", " AND t.Code IN (SELECT Code FROM Transactions WHERE IFNULL(Code, '') <> '' GROUP BY Code HAVING COUNT(*) > 1)"),
             ("Ảnh gốc selfbooth lỗi", " AND EXISTS (SELECT 1 FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3))"),
         };
         static readonly (string Name, int? Days)[] DateFilters = { ("7 ngày", 6), ("Hôm nay", 0), ("3 ngày", 2), ("30 ngày", 29), ("Mọi ngày", null) };
@@ -42,6 +44,8 @@ namespace FunStudioTool
         readonly Button btnPush = Theme.Btn("Chỉ đẩy lại", Theme.Blue);
         readonly Button btnRegen = Theme.Btn("Gen lại + đẩy");
         readonly Button btnRaw = Theme.Btn("Đẩy ảnh gốc selfbooth");
+        readonly Button btnVideo = Theme.Btn("Gen lại video");
+        readonly Button btnCode = Theme.Btn("Sửa mã trùng");
         readonly Button btnPrint = Theme.Btn("In lại");
         readonly Button btnFolder = Theme.Btn("Mở thư mục");
         readonly Button btnStop = Theme.Btn("Dừng", Theme.Red);
@@ -68,9 +72,9 @@ namespace FunStudioTool
             filter.Controls.AddRange(new Control[] { txtSearch, cboStatus, cboDate, btnReload, lblCount });
 
             // Thanh hành động
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 50, WrapContents = false, Padding = new Padding(0, 6, 0, 0) };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Padding = new Padding(0, 6, 0, 2) };
             btnStop.Visible = false;
-            actions.Controls.AddRange(new Control[] { btnAuto, btnPush, btnRegen, btnRaw, btnPrint, btnFolder, progress, btnStop });
+            actions.Controls.AddRange(new Control[] { btnAuto, btnPush, btnRegen, btnVideo, btnCode, btnRaw, btnPrint, btnFolder, progress, btnStop });
 
             // Bảng giao dịch
             SetupGrid();
@@ -104,6 +108,8 @@ namespace FunStudioTool
             tip.SetToolTip(btnPush, "Chỉ gọi processvideo để đẩy lên Admin. Thiếu ảnh .png thì bỏ qua.");
             tip.SetToolTip(btnRegen, "Gen lại ảnh (processimage) rồi đẩy lên Admin.");
             tip.SetToolTip(btnRaw, "Đưa ảnh gốc selfbooth lỗi / kẹt về chờ đẩy và gọi BE đẩy lại. Không tick gì = mọi giao dịch có ảnh gốc lỗi.");
+            tip.SetToolTip(btnVideo, "Giao dịch chụp đếm ngược chưa có video: BE ghép lại {id}.mp4 từ các file .avi (cần đủ .avi).");
+            tip.SetToolTip(btnCode, "Đổi mã giao dịch bị trùng thành nhiều số 0 hơn (001 -> 0001) để Admin nhận. Chỉ đổi giao dịch chưa lên Admin.");
             tip.SetToolTip(btnPrint, "In lại giao dịch đang chọn qua BE.");
 
             btnReload.Click += async (s, e) => await LoadAsync();
@@ -118,6 +124,8 @@ namespace FunStudioTool
             btnPush.Click += async (s, e) => await BatchAsync("Push");
             btnRegen.Click += async (s, e) => await BatchAsync("Regen");
             btnRaw.Click += async (s, e) => await RawAsync();
+            btnVideo.Click += async (s, e) => await BatchAsync("Video");
+            btnCode.Click += async (s, e) => await RenameAsync();
             btnPrint.Click += async (s, e) => await PrintAsync();
             btnFolder.Click += (s, e) => OpenFolder();
             btnStop.Click += (s, e) => { cts?.Cancel(); btnStop.Enabled = false; Log.Ui("Đang dừng sau giao dịch hiện tại..."); };
@@ -216,7 +224,8 @@ namespace FunStudioTool
             if (sf.Where.Contains("UploadTransactionQueues") && !Db.TableExists("UploadTransactionQueues")) { } else where += sf.Where;
             var days = DateFilters[Math.Max(0, cboDate.SelectedIndex)].Days;
             if (days.HasValue) { where += " AND t.RecordAt >= @from"; p.Add("@from"); p.Add(DateTime.Today.AddDays(-days.Value).ToString("yyyy-MM-dd")); }
-            List<Row> rows = null; string error = null;
+            List<Row> rows = null; string error = null; HashSet<string> dups = new HashSet<string>();
+            bool onlyMissingVideo = sf.Name == "Đếm ngược thiếu video";
             Status("Đang tải danh sách giao dịch...");
             await Task.Run(() =>
             {
@@ -225,7 +234,10 @@ namespace FunStudioTool
                     var raw = Db.TableExists("UploadTransactionQueues")
                         ? ", (SELECT COUNT(*) FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id) AS RawTotal, (SELECT COUNT(*) FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3)) AS RawBad"
                         : ", 0 AS RawTotal, 0 AS RawBad";
-                    rows = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.CaptureMode, t.CreatedTime{raw} FROM Transactions t{where} ORDER BY t.RecordAt DESC LIMIT 1000", p.ToArray());
+                    rows = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.CaptureMode, t.CreatedTime{raw} FROM Transactions t{where} ORDER BY t.RecordAt DESC LIMIT {(onlyMissingVideo ? 5000 : 1000)}", p.ToArray());
+                    foreach (var r in rows) r["Mp4Missing"] = V.Int(r["CaptureMode"]) == 1 && Tx.Mp4Missing(V.Str(r["Id"]));
+                    if (onlyMissingVideo) rows = rows.Where(r => (bool)r["Mp4Missing"]).Take(1000).ToList();
+                    dups = Tx.DuplicateCodes();
                 }
                 catch (Exception ex) { error = ex.Message; }
             });
@@ -238,12 +250,15 @@ namespace FunStudioTool
                 var date = V.Date(r["RecordAt"]);
                 var type = new List<string>();
                 if (V.Bool(r["IsSelfBooth"])) type.Add("Selfbooth");
-                if (V.Int(r["CaptureMode"]) == 1) type.Add("Video");
+                if (V.Int(r["CaptureMode"]) == 1) type.Add((bool)r["Mp4Missing"] ? "Video ⚠ thiếu mp4" : "Video");
+                bool dup = dups.Contains(V.Str(r["Code"]));
                 int rawTotal = V.Int(r["RawTotal"]), rawBad = V.Int(r["RawBad"]);
-                int i = grid.Rows.Add(false, V.Str(r["Code"]), date?.ToString("dd/MM HH:mm") ?? V.Str(r["RecordAt"]), V.Str(r["LayoutId"]), Tx.StatusText(r["Status"]),
+                int i = grid.Rows.Add(false, V.Str(r["Code"]) + (dup ? "  ⚠ trùng" : ""), date?.ToString("dd/MM HH:mm") ?? V.Str(r["RecordAt"]), V.Str(r["LayoutId"]), Tx.StatusText(r["Status"]),
                     type.Count == 0 ? "Thường" : string.Join(", ", type), rawTotal == 0 ? "" : rawBad > 0 ? $"{rawBad} lỗi / {rawTotal}" : $"OK {rawTotal}", V.Str(r["Id"]));
                 grid.Rows[i].Tag = r;
                 grid.Rows[i].Cells["status"].ToolTipText = Tx.AutoRetryHint(r);
+                if (dup) { grid.Rows[i].Cells["code"].Style.ForeColor = Theme.Red; grid.Rows[i].Cells["code"].Style.SelectionForeColor = Theme.Red; grid.Rows[i].Cells["code"].ToolTipText = "Mã giao dịch bị trùng với giao dịch khác trên máy"; }
+                if ((bool)r["Mp4Missing"]) { grid.Rows[i].Cells["type"].Style.ForeColor = Theme.Orange; grid.Rows[i].Cells["type"].Style.SelectionForeColor = Theme.Orange; }
             }
             grid.ResumeLayout();
             foreach (var c in grid.Controls.OfType<CheckBox>()) { PlaceHeaderCheck(c); c.BringToFront(); }
@@ -280,7 +295,7 @@ namespace FunStudioTool
             if (version != detailVersion) { img?.Dispose(); return; }
             SetThumb(img);
             if (error != null) { txtDetail.Text = "Lỗi: " + error; lblAdvice.Text = ""; return; }
-            var action = d.Action == "Push" ? "Bấm Tự xử lý (hoặc Chỉ đẩy lại)." : d.Action == "RegenPush" ? "Bấm Tự xử lý (gen ảnh rồi đẩy)." :
+            var action = d.Action == "RegenVideo" ? "Bấm Tự xử lý (hoặc Gen lại video)." : d.Action == "Push" ? "Bấm Tự xử lý (hoặc Chỉ đẩy lại)." : d.Action == "RegenPush" ? "Bấm Tự xử lý (gen ảnh rồi đẩy)." :
                          d.Action == "Blocked" ? "Tool không tự xử lý được, cần kiểm tra tay." : d.RawBad > 0 ? "Bấm Tự xử lý để đẩy lại ảnh gốc." : "Không cần làm gì.";
             lblAdvice.Text = d.Summary + "\r\n→ " + action;
             lblAdvice.ForeColor = d.Action == "Blocked" ? Theme.Red : d.Action == "None" ? (d.RawBad > 0 ? Theme.Orange : Theme.Green) : Theme.Blue;
@@ -308,7 +323,7 @@ namespace FunStudioTool
         void SetBusy(bool on, int max = 0)
         {
             busy = on;
-            foreach (var b in new[] { btnAuto, btnPush, btnRegen, btnRaw, btnPrint }) b.Enabled = !on;
+            foreach (var b in new[] { btnAuto, btnPush, btnRegen, btnVideo, btnCode, btnRaw, btnPrint }) b.Enabled = !on;
             progress.Visible = on; btnStop.Visible = on; btnStop.Enabled = on;
             if (on) { progress.Maximum = Math.Max(1, max); progress.Value = 0; tabs.SelectedTab = tabLog; }
         }
@@ -318,9 +333,11 @@ namespace FunStudioTool
             if (busy) return;
             var ids = TargetIds();
             if (ids.Count == 0) { MessageBox.Show(this, "Tick hoặc chọn ít nhất 1 giao dịch.", "Chưa chọn"); return; }
-            var title = mode == "Auto" ? "Tự xử lý" : mode == "Push" ? "Chỉ đẩy lại lên Admin" : "Gen lại ảnh + đẩy lên Admin";
+            var title = mode == "Auto" ? "Tự xử lý" : mode == "Push" ? "Chỉ đẩy lại lên Admin" : mode == "Video" ? "Gen lại video đếm ngược" : "Gen lại ảnh + đẩy lên Admin";
             var extra = mode == "Auto" ? "\r\n- Đủ file thì đẩy, thiếu ảnh thì gen lại rồi đẩy, không xử lý được thì bỏ qua và ghi lý do.\r\n- Selfbooth: ảnh gốc lỗi / kẹt được đẩy lại." : "";
-            extra += "\r\n- Bỏ qua giao dịch đã lên Admin.\r\n- Giao dịch video chờ BE gen video tối đa 3 phút.";
+            if (mode == "Auto") extra += "\r\n- Mã giao dịch trùng: đổi thành nhiều số 0 hơn (001 -> 0001) rồi mới đẩy.\r\n- Chụp đếm ngược thiếu video: gen lại video.";
+            if (mode == "Video") extra = "\r\n- Chỉ làm giao dịch chụp đếm ngược chưa có {id}.mp4 và còn đủ file .avi.\r\n- Mỗi video BE gen ở nền, chờ tối đa 5 phút.";
+            else extra += "\r\n- Bỏ qua giao dịch đã lên Admin.\r\n- Giao dịch video chờ BE gen video tối đa 3 phút.";
             if (mode == "Push") extra += "\r\n- Thiếu ảnh .png thì bỏ qua (dùng Gen lại + đẩy).";
             if (MessageBox.Show(this, $"{title} cho {ids.Count} giao dịch?{extra}", title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             if (!ConfirmApiUrl()) return;
@@ -341,6 +358,11 @@ namespace FunStudioTool
                         Outcome o;
                         if (mode == "Auto") { o = Tx.AutoFix(id, ct, s => Ui(() => Status(s))); raw += o.RawReset; }
                         else if (mode == "Push") o = Tx.Push(id, ct, s => Ui(() => Status(s)));
+                        else if (mode == "Video")
+                        {
+                            var row = Tx.GetRow(id);
+                            o = row != null && Tx.Video(row).HasMp4 ? new Outcome { Ok = true, Skipped = true, Message = "Đã có video, bỏ qua." } : Tx.RegenVideo(id, ct, s => Ui(() => Status(s)));
+                        }
                         else
                         {
                             var row = Tx.GetRow(id);
@@ -409,6 +431,45 @@ namespace FunStudioTool
             SetBusy(false);
             await LoadAsync();
             MessageBox.Show(this, $"Đã đẩy lại {changed} file.\r\n{okCount}/{plan.Count} giao dịch hết lỗi, còn {still} file lỗi.", "Xong");
+        }
+
+        async Task RenameAsync()
+        {
+            if (busy) return;
+            var ids = TargetIds();
+            if (ids.Count == 0) { MessageBox.Show(this, "Tick hoặc chọn ít nhất 1 giao dịch.", "Sửa mã"); return; }
+            var plan = new List<(string Id, string Old, string New, string Note)>(); var skipped = new List<string>();
+            await Task.Run(() =>
+            {
+                var taken = new HashSet<string>();
+                foreach (var id in ids)
+                {
+                    var row = Tx.GetRow(id); if (row == null) continue;
+                    var code = V.Str(row["Code"]);
+                    if (V.Int(row["Status"]) == 4) { skipped.Add($"{code}: đã lên Admin, không đổi"); continue; }
+                    var same = Tx.SameCode(row);
+                    var next = Tx.NewCode(code);
+                    while (taken.Contains(next)) next = Tx.NewCode(next);
+                    taken.Add(next);
+                    plan.Add((id, code, next, same.Count > 0 ? $"trùng {same.Count} giao dịch trên máy" : "không trùng trên máy (có thể trùng trên Admin)"));
+                }
+            });
+            if (plan.Count == 0) { MessageBox.Show(this, "Không có giao dịch nào đổi được mã.\r\n" + string.Join("\r\n", skipped), "Sửa mã"); return; }
+            var text = string.Join("\r\n", plan.Take(15).Select(x => $"{x.Old}  ->  {x.New}   ({x.Note})")) + (plan.Count > 15 ? $"\r\n... và {plan.Count - 15} giao dịch nữa" : "");
+            if (skipped.Count > 0) text += "\r\n\r\nBỏ qua:\r\n" + string.Join("\r\n", skipped.Take(5));
+            if (MessageBox.Show(this, $"Đổi mã {plan.Count} giao dịch (sửa DB local)?\r\n\r\n{text}\r\n\r\nSau đó bấm Tự xử lý / Chỉ đẩy lại để đẩy lên Admin với mã mới.", "Sửa mã giao dịch", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            int ok = 0;
+            await Task.Run(() =>
+            {
+                foreach (var x in plan)
+                {
+                    try { Db.Exec("UPDATE Transactions SET Code = @c WHERE Id = @id AND IFNULL(Status, 0) <> 4", "@c", x.New, "@id", x.Id); ok++; Log.Ui($"Đổi mã giao dịch {x.Id}: {x.Old} -> {x.New}"); }
+                    catch (Exception ex) { Log.Ui($"Đổi mã {x.Id} lỗi: {ex.Message}"); }
+                }
+            });
+            Status($"Đã đổi mã {ok} giao dịch.");
+            await LoadAsync();
+            MessageBox.Show(this, $"Đã đổi mã {ok}/{plan.Count} giao dịch.\r\nBấm Tự xử lý (hoặc Chỉ đẩy lại) để đẩy lên Admin.", "Sửa mã");
         }
 
         async Task PrintAsync()
