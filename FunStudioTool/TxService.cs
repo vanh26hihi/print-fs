@@ -519,16 +519,23 @@ namespace FunStudioTool
         public static ApiResult UploadQueue() => Be.Post("api/transaction/upload-image", null, "UploadImage");
 
         // ===== In lại giao dịch =====
-        public static (string Json, string Summary) PrintBody(string id, int copies, bool? matteOverride = null)
+        // Giống hệt form In ảnh của BE (FunStudioUpdate/PrintingForm): layout 1, 12, 13, 14 gửi numberOfImage = số bản / 2, layout khác gửi nguyên số bản
+        public static readonly long[] HalfLayouts = { 1, 12, 13, 14 };
+        public static bool HalvesCopies(object layoutId) => HalfLayouts.Contains(V.Long(layoutId));
+
+        // numberPrint = số nhập như ô số lượng của form BE. matte = true thì thêm isPrintingMatte (form BE không gửi = in bóng)
+        public static (string Json, string Summary) PrintBody(string id, int numberPrint, bool matte = false)
         {
             var row = GetRow(id);
             if (row == null) throw new Exception("Không tìm thấy giao dịch " + id);
-            bool matte = matteOverride ?? V.Bool(row["IsPrintingMatte"]);
+            long layoutId = V.Long(row["LayoutId"]);
+            int numberOfImage = HalvesCopies(layoutId) ? numberPrint / 2 : numberPrint;
             var body = new Dictionary<string, object>
             {
-                ["transactionId"] = id, ["layoutId"] = V.Long(row["LayoutId"]), ["numberOfImage"] = copies, ["isPrintingMatte"] = matte, ["index"] = 0
+                ["transactionId"] = id, ["layoutId"] = layoutId, ["themeDetailId"] = 1, ["filterId"] = 1, ["AmountLoaded"] = 0, ["numberOfImage"] = numberOfImage, ["index"] = 0
             };
-            string summary = $"In {copies} bản giao dịch {row["Code"]} (layout {row["LayoutId"]}).";
+            if (matte) body["isPrintingMatte"] = true;
+            string summary = $"In giao dịch {row["Code"]} (layout {layoutId}): numberOfImage = {numberOfImage}" + (HalvesCopies(layoutId) ? $" ({numberPrint} / 2 như form BE)" : "") + (matte ? ", in mờ" : "") + ".";
             if (V.Bool(row["IsSelfBooth"]))
             {
                 var items = new List<Dictionary<string, object>>(); int index = 0;

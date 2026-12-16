@@ -32,7 +32,7 @@ namespace FunStudioTool
 
         readonly ComboBox cboStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210, Font = Theme.Font, Margin = new Padding(0, 4, 12, 0) };
         readonly Button btnDate = Theme.Btn("", null, 150);
-        bool dateOn = true;   // TẮT = mọi ngày
+        bool dateOn = false;   // TẮT (mặc định) = mọi ngày
         readonly DateTimePicker dtTo = new DateTimePicker { Width = 170, Font = Theme.Font, Format = DateTimePickerFormat.Custom, CustomFormat = "dd/MM/yyyy", Margin = new Padding(0, 4, 12, 0) };
         readonly DateTimePicker dtFrom = new DateTimePicker { Width = 170, Font = Theme.Font, Format = DateTimePickerFormat.Custom, CustomFormat = "dd/MM/yyyy", Margin = new Padding(0, 4, 12, 0) };
         readonly TextBox txtSearch = new TextBox { Width = 200, Font = Theme.Font, Margin = new Padding(0, 4, 12, 0) };

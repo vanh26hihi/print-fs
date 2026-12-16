@@ -50,7 +50,8 @@ namespace FunStudioTool
         public Action<string> Status = s => { };
         public Action External;
 
-        bool Is2x6 => current != null && Paper(current) == "2x6";
+        // Chia đôi giống form BE: chỉ layout 1, 12, 13, 14
+        bool Is2x6 => current != null && Tx.HalvesCopies(current["LayoutId"]);
         // Khổ giấy theo Layouts.FrameId (enum Frame của BE). Chỉ 2x6 (FrameId 1) mới chia đôi số bản như form in BE;
         // layout 16/17/18 là 620 (6x20), gửi đúng số bản. Layout không có trên máy thì theo danh sách chia đôi của form BE (1, 12, 13, 14).
         static readonly string[] PaperNames = { "?", "2x6", "4x6", "6x20 (620)", "Thẻ", "4x8", "8x32", "AI", "Mini", "Ảnh thẻ", "Sticker", "6x8" };
@@ -194,7 +195,7 @@ namespace FunStudioTool
             if (list.SelectedIndex < 0 || list.SelectedIndex >= rows.Count) return;
             current = rows[list.SelectedIndex];
             int v = ++version;
-            chkMatte.Checked = V.Bool(current["IsPrintingMatte"]);
+            chkMatte.Checked = false;   // form BE luôn in bóng
             SetCount(Is2x6 ? 2 : 1);
             lblResult.Text = "";
             lblPvTitle.Text = V.Str(current["Code"]);
@@ -252,9 +253,8 @@ namespace FunStudioTool
         {
             if (current == null || busy) return;
             var id = V.Str(current["Id"]);
-            int sheets = Is2x6 ? count / 2 : count;
             (string Json, string Summary) body;
-            try { body = Tx.PrintBody(id, sheets, chkMatte.Checked); }
+            try { body = Tx.PrintBody(id, count, chkMatte.Checked); }
             catch (Exception ex) { lblResult.ForeColor = Theme.Red; lblResult.Text = ex.Message; return; }
             busy = true; UpdateUi();
             lblResult.ForeColor = Theme.Muted; lblResult.Text = "Đang gửi lệnh in tới BE...";
