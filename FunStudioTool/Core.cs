@@ -12,7 +12,7 @@ using System.Xml;
 
 namespace FunStudioTool
 {
-    // Cấu hình đọc từ Web.config của BE (biến môi trường cùng tên đè lên), lưu thêm vài giá trị vào FunStudioTool.settings.json
+    // Cấu hình đọc từ Web.config của BE (biến môi trường cùng tên đè lên), lưu thêm vài giá trị vào registry (HKCU\Software\Funstudio\InAnhFunstudio)
     public static class Cfg
     {
         public static string DeployDir = @"D:\FunStudio\deploy\be-photobooth-deploy";
@@ -62,32 +62,59 @@ namespace FunStudioTool
             if (saved.TryGetValue("CameraAppPool", out var c) && c is string cs && cs != "") CameraAppPool = cs;
             if (saved.TryGetValue("CameraPort", out var p) && p != null) { try { CameraPort = Convert.ToInt32(p); } catch { } }
             EventMode = saved.TryGetValue("EventMode", out var ev) && ev is bool evb && evb;
+            FinishMigration();
         }
+
+        // Cài đặt lưu trong registry của user (HKCU\Software\Funstudio\InAnhFunstudio), không tạo file cạnh exe.
+        const string RegPath = @"Software\Funstudio\InAnhFunstudio";
 
         public static void Save()
         {
             try
             {
-                var data = new Dictionary<string, object>
+                using (var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RegPath))
                 {
-                    ["DeployDir"] = DeployDir, ["BeUrl"] = BeUrl, ["ExpectedApiUrl"] = ExpectedApiUrl,
-                    ["CameraAppPool"] = CameraAppPool, ["CameraPort"] = CameraPort, ["EventMode"] = EventMode
-                };
-                File.WriteAllText(SettingsPath, Json.Pretty(Json.Serialize(data)), new UTF8Encoding(false));
+                    k.SetValue("DeployDir", DeployDir ?? ""); k.SetValue("BeUrl", BeUrl ?? ""); k.SetValue("ExpectedApiUrl", ExpectedApiUrl ?? "");
+                    k.SetValue("CameraAppPool", CameraAppPool ?? ""); k.SetValue("CameraPort", CameraPort, Microsoft.Win32.RegistryValueKind.DWord);
+                    k.SetValue("EventMode", EventMode ? 1 : 0, Microsoft.Win32.RegistryValueKind.DWord);
+                }
             }
             catch { }
         }
 
         static Dictionary<string, object> ReadSettings()
         {
+            var d = new Dictionary<string, object>();
             try
             {
-                if (File.Exists(SettingsPath) && Json.Parse(File.ReadAllText(SettingsPath)) is Dictionary<string, object> d) return d;
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegPath))
+                    if (k != null)
+                    {
+                        foreach (var name in new[] { "DeployDir", "BeUrl", "ExpectedApiUrl", "CameraAppPool" }) if (k.GetValue(name) is string s) d[name] = s;
+                        if (k.GetValue("CameraPort") is int port) d["CameraPort"] = port;
+                        if (k.GetValue("EventMode") is int ev) d["EventMode"] = ev == 1;
+                        return d;
+                    }
+                // Bản cũ lưu FunStudioTool.settings.json cạnh exe: đọc 1 lần, chuyển sang registry rồi xoá file
+                if (File.Exists(SettingsPath) && Json.Parse(File.ReadAllText(SettingsPath)) is Dictionary<string, object> old)
+                {
+                    d = old;
+                    MigrateOld = true;
+                }
             }
             catch { }
-            return new Dictionary<string, object>();
+            return d;
         }
 
+        static bool MigrateOld;
+
+        static void FinishMigration()
+        {
+            if (!MigrateOld) return;
+            MigrateOld = false;
+            Save();
+            try { File.Delete(SettingsPath); } catch { }
+        }
         static string NotEmpty(string v, string def) => string.IsNullOrWhiteSpace(v) ? def : v;
 
         public static string Norm(string url) => (url ?? "").Trim().TrimEnd('/').ToLowerInvariant();

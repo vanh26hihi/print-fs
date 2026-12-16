@@ -81,7 +81,7 @@ namespace FunStudioTool
             evCard.Controls.Add(evFlow);
             PaintEvent();
 
-            left.Controls.AddRange(new Control[] { evCard, camCard, iisCard, logRow }); // Cài đặt ẩn: sửa FunStudioTool.settings.json cạnh exe nếu cần
+            left.Controls.AddRange(new Control[] { evCard, camCard, iisCard, logRow }); // Cài đặt ẩn: lưu trong registry HKCU\Software\Funstudio\InAnhFunstudio
 
             var outCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(14) };
             outCard.Controls.Add(txtOut);
