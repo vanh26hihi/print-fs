@@ -11,7 +11,9 @@ namespace FunStudioTool
     {
         public const string CameraScript = @"Import-Module WebAdministration
 $pool = '{POOL}'; $p = {PORT}
+$noSession = $false
 foreach ($a in 'stopliveview', 'closesession') {
+    if ($noSession) { break }
     try { Invoke-RestMethod ""http://localhost:$p/api/canon/$a"" -TimeoutSec 5 | Out-Null; Write-Host ""Dong phien cam (${a}): OK"" }
     catch {
         $m = $_.Exception.Message
@@ -19,7 +21,8 @@ foreach ($a in 'stopliveview', 'closesession') {
             $body = if ($_.ErrorDetails -and $_.ErrorDetails.Message) { [string]$_.ErrorDetails.Message } else { '' }
             $detail = $body
             try { $j = $body | ConvertFrom-Json; foreach ($k in 'message', 'Message', 'msg') { if ($j.$k) { $detail = [string]$j.$k; break } } } catch { }
-            if ($body -match 'Not found camera') { Write-Host ""Dong phien cam (${a}): BE chua mo cam nao (danh sach cam trong) - bo qua"" }
+            if ($body -match 'Not found camera') { Write-Host ""Dong phien cam: BE chua mo phien cam nao - khong can dong""; $noSession = $true }
+            elseif ($body -match 'Object reference') { Write-Host ""Dong phien cam: BE chua mo phien cam nao - khong can dong"" }
             else { Write-Host ""Dong phien cam (${a}): CAM DANG LOI - BE bao: $detail - bo qua, se reset USB"" }
         }
         elseif ($m -match 'timed out|time.?out') { Write-Host ""Dong phien cam (${a}): BE may anh khong tra loi - bo qua, binh thuong"" }
