@@ -51,6 +51,41 @@ try {
 }
 catch { Write-Host ""=> LOI: BE may anh chua chay lai ($($_.Exception.Message)). Thu IIS reset roi bam Chay lai cam lan nua."" }";
 
+        // Sửa ApiUrl của BE: Web.config (lưu bản sao trước) + biến môi trường máy ApiUrl nếu có (biến này đè Web.config)
+        public const string ApiUrlScript = @"$dir = '{DIR}'; $url = '{URL}'; $test = {TEST}
+$cfg = Join-Path $dir 'Web.config'
+if (-not (Test-Path $cfg)) { Write-Host ""=> LOI: khong thay $cfg""; return }
+function Norm($u) { if (-not $u) { return '' } return $u.Trim().TrimEnd('/').ToLower() }
+$xml = New-Object System.Xml.XmlDocument; $xml.PreserveWhitespace = $true; $xml.Load($cfg)
+$node = $xml.SelectSingleNode(""/configuration/appSettings/add[@key='ApiUrl']"")
+$changed = $false
+if ($null -eq $node) { Write-Host ""Web.config khong co ApiUrl, them moi""; $as = $xml.SelectSingleNode('/configuration/appSettings'); $node = $xml.CreateElement('add'); $node.SetAttribute('key', 'ApiUrl'); $node.SetAttribute('value', ''); [void]$as.AppendChild($node) }
+$old = $node.GetAttribute('value')
+Write-Host ""ApiUrl trong Web.config: $old""
+if ((Norm $old) -ne (Norm $url)) {
+    $bak = ""$cfg.bak-"" + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    Copy-Item $cfg $bak -Force; Write-Host ""Da luu ban sao: $bak""
+    $node.SetAttribute('value', $url); $xml.Save($cfg); $changed = $true
+    Write-Host ""Da sua Web.config: $old -> $url""
+} else { Write-Host 'Web.config da dung, khong sua' }
+$envOld = [Environment]::GetEnvironmentVariable('ApiUrl', 'Machine')
+$envChanged = $false
+if ($envOld -and (Norm $envOld) -ne (Norm $url)) {
+    if ($test) { Write-Host ""(thu) bien moi truong ApiUrl = $envOld se duoc sua"" }
+    else { [Environment]::SetEnvironmentVariable('ApiUrl', $url, 'Machine'); $envChanged = $true; Write-Host ""Da sua bien moi truong may ApiUrl: $envOld -> $url"" }
+} elseif ($envOld) { Write-Host ""Bien moi truong ApiUrl da dung: $envOld"" }
+if ($envChanged -and -not $test) { Write-Host 'Bien moi truong doi nen chay iisreset...'; iisreset /restart | Out-Null; Write-Host 'Da iisreset' }
+elseif ($changed) { Write-Host 'BE tu khoi dong lai khi Web.config doi (khong can iisreset)' }
+$xml2 = New-Object System.Xml.XmlDocument; $xml2.Load($cfg)
+$now = $xml2.SelectSingleNode(""/configuration/appSettings/add[@key='ApiUrl']"").GetAttribute('value')
+$envNow = [Environment]::GetEnvironmentVariable('ApiUrl', 'Machine')
+$eff = if ($envNow) { $envNow } else { $now }
+if ((Norm $eff) -eq (Norm $url)) { Write-Host ""=> THANH CONG: BE dang tro ApiUrl = $eff"" }
+else { Write-Host ""=> LOI: BE van tro $eff (dung la $url)"" }";
+
+        public static string ApiUrl(string dir, string url, bool test = false) =>
+            ApiUrlScript.Replace("{DIR}", dir.Replace("'", "''")).Replace("{URL}", url.Replace("'", "''")).Replace("{TEST}", test ? "$true" : "$false");
+
         public static string Camera() => CameraScript.Replace("{POOL}", Cfg.CameraAppPool.Replace("'", "''")).Replace("{PORT}", Cfg.CameraPort.ToString());
 
         // Trả về (đã chạy?, output, giây). Gọi ở luồng nền: chờ tới khi xong.

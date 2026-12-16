@@ -18,6 +18,15 @@ namespace FunStudioTool
         readonly Button btnCam = Theme.Btn("Chạy lại cam", Theme.Accent, 180);
         readonly Button btnIis = Theme.Btn("IIS reset", Theme.Blue, 180);
         readonly Button btnEvent = Theme.Btn("", null, 240);
+        readonly Button btnApi = Theme.Btn("Sửa ApiUrl", Theme.Accent, 180);
+        readonly Label lblApi = new Label { Font = Theme.Small, Width = 360, Height = 40 };
+
+        void PaintApi()
+        {
+            var cur = Cfg.BeApiUrl == "" ? "(không đọc được)" : Cfg.BeApiUrl;
+            lblApi.Text = Cfg.ApiUrlWrong ? $"⚠ BE đang trỏ {cur}\r\nĐúng là {Cfg.ExpectedApiUrl}" : $"✓ BE đang trỏ {cur} (đúng)";
+            lblApi.ForeColor = Cfg.ApiUrlWrong ? Theme.Red : Theme.Green;
+        }
 
         void PaintEvent()
         {
@@ -81,7 +90,16 @@ namespace FunStudioTool
             evCard.Controls.Add(evFlow);
             PaintEvent();
 
-            left.Controls.AddRange(new Control[] { evCard, camCard, iisCard, logRow }); // Cài đặt ẩn: lưu trong registry HKCU\Software\Funstudio\InAnhFunstudio
+            var apiCard = new Card { Width = 400, Height = 160, Margin = new Padding(0, 0, 0, 14) };
+            var apiFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Card };
+            apiFlow.Controls.Add(Theme.Title("ApiUrl Admin"));
+            apiFlow.Controls.Add(lblApi);
+            apiFlow.Controls.Add(btnApi);
+            apiCard.Controls.Add(apiFlow);
+            btnApi.Click += async (s, e) => await ApiUrlAsync();
+            PaintApi();
+
+            left.Controls.AddRange(new Control[] { evCard, apiCard, camCard, iisCard, logRow }); // Cài đặt ẩn: lưu trong registry HKCU\Software\Funstudio\InAnhFunstudio
 
             var outCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(14) };
             outCard.Controls.Add(txtOut);
@@ -140,6 +158,17 @@ namespace FunStudioTool
         {
             if (MessageBox.Show(this, $"Chạy lại máy ảnh?\r\n\r\n- Dừng app pool {Cfg.CameraAppPool} (BE máy ảnh, cổng {Cfg.CameraPort}) và các tiến trình EOS/Canon\r\n- Tắt rồi bật lại USB máy ảnh Canon\r\n- Bật lại app pool và kiểm tra BE thấy cam\r\n\r\nKhách đang chụp sẽ bị ngắt. Cần quyền admin (hiện hộp UAC).", "Chạy lại cam", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             await RunElevated("Chạy lại cam", Elevated.Camera());
+        }
+
+        async Task ApiUrlAsync()
+        {
+            Cfg.Load(); PaintApi();
+            if (!Cfg.ApiUrlWrong && MessageBox.Show(this, $"BE đã trỏ đúng {Cfg.BeApiUrl}.\r\nVẫn chạy kiểm tra / sửa lại?", "Sửa ApiUrl", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (Cfg.ApiUrlWrong && MessageBox.Show(this, $"Sửa ApiUrl của BE?\r\n\r\nĐang là: {Cfg.BeApiUrl}\r\nSửa thành: {Cfg.ExpectedApiUrl}\r\n\r\n- Ghi vào {Path.Combine(Cfg.DeployDir, "Web.config")} (lưu bản sao file cũ cạnh nó)\r\n- Nếu máy có biến môi trường ApiUrl sai thì sửa luôn và chạy iisreset\r\n\r\nBE khởi động lại vài giây, khách đang chụp / in có thể bị ngắt. Cần quyền admin (hiện hộp UAC).", "Sửa ApiUrl", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            btnApi.Enabled = false;
+            await RunElevated("Sửa ApiUrl", Elevated.ApiUrl(Cfg.DeployDir, Cfg.ExpectedApiUrl));
+            btnApi.Enabled = true;
+            Cfg.Load(); Fill(); PaintApi(); Reloaded();
         }
 
         async Task IisAsync()
@@ -322,6 +351,11 @@ namespace FunStudioTool
                 foreach (var r in miss.Take(5)) { var v = Tx.Video(r); sb.AppendLine($"  {r["Code"]} st={r["Status"]} avi={v.Avis.Count} thieuAvi={v.MissingAvi.Count} -> {Tx.Diagnose(V.Str(r["Id"])).Action}"); }
                 foreach (var c in new[] { "VANHPCVP_20261211_001", "VANHPCVP_20261211_0001", "ABC" }) sb.AppendLine($"NewCode({c}) = {Tx.NewCode(c)}");
                 System.IO.File.WriteAllText(args[1], sb.ToString()); return;
+            }
+            if (args.Length >= 3 && args[0] == "--apiurltest")
+            {
+                var r = Elevated.Run(Elevated.ApiUrl(args[1], Cfg.ExpectedApiUrl, true), false);
+                File.WriteAllText(args[2], r.Output, new System.Text.UTF8Encoding(true)); return;
             }
             if (args.Length >= 2 && args[0] == "--snaplock") { LockForm.SnapTo(args[1]); return; }
             if (args.Length >= 2 && args[0] == "--snap") { Snap(args[1], args.Skip(2).ToArray()); return; }
