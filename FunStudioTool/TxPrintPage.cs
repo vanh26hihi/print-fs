@@ -51,12 +51,14 @@ namespace FunStudioTool
         public Action External;
 
         bool Is2x6 => current != null && Paper(current) == "2x6";
-        // Khổ giấy theo layout (Layouts.FrameId 1 = 2x6, 2 = 4x6); thiếu layout thì theo danh sách layout 2x6 của form in BE
+        // Khổ giấy theo Layouts.FrameId (enum Frame của BE). Chỉ 2x6 (FrameId 1) mới chia đôi số bản như form in BE;
+        // layout 16/17/18 là 620 (6x20), gửi đúng số bản. Layout không có trên máy thì theo danh sách chia đôi của form BE (1, 12, 13, 14).
+        static readonly string[] PaperNames = { "?", "2x6", "4x6", "6x20 (620)", "Thẻ", "4x8", "8x32", "AI", "Mini", "Ảnh thẻ", "Sticker", "6x8" };
         static string Paper(Row r)
         {
             int f = V.Int(r["PaperFrame"]);
-            if (f == 1) return "2x6"; if (f == 2) return "4x6";
-            return new long[] { 1, 12, 13, 14, 16, 17, 18 }.Contains(V.Long(r["LayoutId"])) ? "2x6" : "4x6";
+            if (f > 0 && f < PaperNames.Length) return PaperNames[f];
+            return new long[] { 1, 12, 13, 14 }.Contains(V.Long(r["LayoutId"])) ? "2x6" : "4x6";
         }
         bool IsSelfBooth => current != null && V.Bool(current["IsSelfBooth"]);
 
