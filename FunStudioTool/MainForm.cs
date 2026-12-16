@@ -25,7 +25,7 @@ namespace FunStudioTool
             BackColor = Theme.Bg; Padding = new Padding(24, 20, 24, 20); Font = Theme.Font;
             var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 70, FlowDirection = FlowDirection.TopDown, WrapContents = false };
             header.Controls.Add(Theme.Title("Công cụ", Theme.H1));
-            header.Controls.Add(Theme.Hint("Chạy lại máy ảnh, khởi động lại IIS và cài đặt đường dẫn BE."));
+            header.Controls.Add(Theme.Hint("Chạy lại máy ảnh và khởi động lại IIS khi BE / cam bị treo."));
 
             var left = new FlowLayoutPanel { Dock = DockStyle.Left, Width = 420, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(0, 6, 14, 0) };
 
@@ -58,7 +58,7 @@ namespace FunStudioTool
             var btnLog = Theme.Btn("Mở log tool"); var btnBeLog = Theme.Btn("Mở log BE");
             logRow.Controls.Add(btnLog); logRow.Controls.Add(btnBeLog);
 
-            left.Controls.AddRange(new Control[] { camCard, iisCard, setCard, logRow });
+            left.Controls.AddRange(new Control[] { camCard, iisCard, logRow }); // Cài đặt ẩn: sửa FunStudioTool.settings.json cạnh exe nếu cần
 
             var outCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(14) };
             outCard.Controls.Add(txtOut);
@@ -250,10 +250,6 @@ namespace FunStudioTool
                     await System.Threading.Tasks.Task.Delay(page == 1 ? 4000 : 1500);
                     using (var bmp = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height)); bmp.Save(System.IO.Path.Combine(dir, "page" + page + ".png")); }
                 }
-                var picker = new DbImagePicker(); picker.Show(f);
-                await System.Threading.Tasks.Task.Delay(4000);
-                using (var bmp = new Bitmap(picker.Width, picker.Height)) { picker.DrawToBitmap(bmp, new Rectangle(0, 0, picker.Width, picker.Height)); bmp.Save(System.IO.Path.Combine(dir, "picker.png")); }
-                picker.Close();
                 f.Close();
             };
             Application.Run(f);
@@ -269,6 +265,7 @@ namespace FunStudioTool
             Cfg.Load();
             Db.Init();
             if (args.Length >= 3 && args[0] == "--json") { args[1] = V.Str(Db.One("SELECT Id FROM Transactions WHERE Id LIKE @x ORDER BY RecordAt DESC LIMIT 1", "@x", args[1] + "%")?["Id"]); var b = Tx.Build(args[1], "ProcessVideo"); var bi = Tx.Build(args[1], "ProcessImage"); System.IO.File.WriteAllText(args[2], Json.Pretty(b.Json) + "\r\n---- notes\r\n" + string.Join("\r\n", b.Notes) + "\r\n---- processimage\r\n" + Json.Pretty(bi.Json) + "\r\n---- print\r\n" + Json.Pretty(Tx.PrintBody(args[1], 2).Json)); return; }
+            if (args.Length >= 2 && args[0] == "--elevtest") { var r = Elevated.Run("Write-Host \"64bit=$([Environment]::Is64BitProcess)\"; Import-Module WebAdministration; Write-Host \"webadmin=$([bool](Get-Module WebAdministration))\"", false); System.IO.File.WriteAllText(args[1], r.Ran + "\r\n" + r.Output); return; }
             if (args.Length >= 2 && args[0] == "--check")
             {
                 var sb = new System.Text.StringBuilder();

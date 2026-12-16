@@ -113,6 +113,7 @@ namespace FunStudioTool
     public class DropZone : Control
     {
         public string Caption = "Ảnh";
+        public bool Compact;
         public Bitmap Image { get; private set; }
         public string FileName = "";
         public event Action<string[]> FilesDropped;
@@ -168,6 +169,13 @@ namespace FunStudioTool
             using (var cap = new SolidBrush(Theme.Muted))
                 g.DrawString(Caption, Theme.Bold, cap, 14, 12);
 
+            bool compact = Compact;
+            if (Image == null && compact)
+            {
+                var sfc = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                using (var t = new SolidBrush(Theme.Muted)) g.DrawString("Bấm ảnh giao dịch ở trên\r\nhoặc kéo thả / bấm để chọn file", Theme.Small, t, new RectangleF(8, 34, Width - 16, Height - 44), sfc);
+                return;
+            }
             if (Image == null)
             {
                 var c = new PointF(Width / 2f, Height / 2f - 18);
@@ -180,12 +188,12 @@ namespace FunStudioTool
                 using (var t = new SolidBrush(Theme.Muted)) g.DrawString("hoặc bấm để chọn · Ctrl+V để dán", Theme.Small, t, new RectangleF(8, c.Y + 60, Width - 16, 22), sf);
                 return;
             }
-            var area = new RectangleF(14, 40, Width - 28, Height - 78);
+            var area = compact ? new RectangleF(10, 36, Width - 20, Height - 64) : new RectangleF(14, 40, Width - 28, Height - 78);
             float scale = Math.Min(area.Width / Image.Width, area.Height / Image.Height);
             var w = Image.Width * scale; var h = Image.Height * scale;
             g.DrawImage(Image, area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h);
             using (var t = new SolidBrush(Theme.Muted))
-                g.DrawString($"{Path.GetFileName(FileName)}  ·  {Image.Width}x{Image.Height}", Theme.Small, t, new RectangleF(14, Height - 32, Width - 28, 22), new StringFormat { Trimming = StringTrimming.EllipsisPath, FormatFlags = StringFormatFlags.NoWrap });
+                g.DrawString(compact ? $"{Image.Width}x{Image.Height}" : $"{Path.GetFileName(FileName)}  ·  {Image.Width}x{Image.Height}", Theme.Small, t, new RectangleF(compact ? 10 : 14, Height - (compact ? 26 : 32), Width - 28, 22), new StringFormat { Trimming = StringTrimming.EllipsisPath, FormatFlags = StringFormatFlags.NoWrap });
             var cb = CloseBox;
             using (var bg = new SolidBrush(Color.FromArgb(220, 30, 34, 45))) g.FillEllipse(bg, cb);
             using (var pen = new Pen(Color.White, 2f)) { g.DrawLine(pen, cb.X + 9, cb.Y + 9, cb.Right - 9, cb.Bottom - 9); g.DrawLine(pen, cb.Right - 9, cb.Y + 9, cb.X + 9, cb.Bottom - 9); }

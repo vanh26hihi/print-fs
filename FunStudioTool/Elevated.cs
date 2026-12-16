@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -53,31 +53,45 @@ catch { Write-Host ""=> LOI: BE may anh chua chay lai ($($_.Exception.Message)).
 
         public static string Camera() => CameraScript.Replace("{POOL}", Cfg.CameraAppPool.Replace("'", "''")).Replace("{PORT}", Cfg.CameraPort.ToString());
 
-        // Trả về (đã chạy?, các dòng output). Gọi ở luồng nền: chờ tới khi xong.
-        public static (bool Ran, string Output, int Seconds) Run(string script)
+        // Trả về (đã chạy?, output, giây). Gọi ở luồng nền: chờ tới khi xong.
+        // elevate = false chỉ dùng để kiểm thử (không hỏi UAC).
+        public static (bool Ran, string Output, int Seconds) Run(string script, bool elevate = true)
         {
-            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            var scriptPath = Path.Combine(Path.GetTempPath(), $"fs-tool-{stamp}.ps1");
-            var logPath = Path.Combine(Path.GetTempPath(), $"fs-tool-{stamp}.log");
-            var wrapped = "& {\r\n$ErrorActionPreference = 'Continue'\r\n" + script + "\r\n} *>&1 | Out-File -FilePath '" + logPath + "' -Encoding utf8";
-            File.WriteAllText(scriptPath, wrapped, new UTF8Encoding(true));
-            var ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.Is64BitProcess ? "System32" : "sysnative", @"WindowsPowerShell\v1.0\powershell.exe");
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+            var tmp = Path.GetTempPath();
+            var innerPath = Path.Combine(tmp, $"fs-tool-{stamp}.ps1");
+            var outerPath = Path.Combine(tmp, $"fs-tool-{stamp}-run.ps1");
+            var logPath = Path.Combine(tmp, $"fs-tool-{stamp}.log");
+            File.WriteAllText(innerPath, "& {\r\n$ErrorActionPreference = 'Continue'\r\n" + script + "\r\n} *>&1 | Out-File -FilePath '" + logPath + "' -Encoding utf8", new UTF8Encoding(true));
+            // Exe là x86: không đưa đường dẫn sysnative cho UAC (dịch vụ nâng quyền 64-bit không thấy sysnative -> "cannot find the path").
+            // Mở PowerShell thường với quyền admin, script này tự chuyển sang PowerShell 64-bit nếu đang chạy 32-bit (WebAdministration cần 64-bit).
+            File.WriteAllText(outerPath,
+                "$inner = '" + innerPath + "'\r\n" +
+                "$ps64 = Join-Path $env:windir 'sysnative\\WindowsPowerShell\\v1.0\\powershell.exe'\r\n" +
+                "if (-not [Environment]::Is64BitProcess -and (Test-Path $ps64)) { & $ps64 -NoProfile -ExecutionPolicy Bypass -File $inner; exit $LASTEXITCODE }\r\n" +
+                "& $inner\r\n", new UTF8Encoding(true));
+            var ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"System32\WindowsPowerShell\v1.0\powershell.exe");
             if (!File.Exists(ps)) ps = "powershell.exe";
             var started = DateTime.Now;
             try
             {
-                var psi = new ProcessStartInfo(ps, $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\"")
-                { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+                var psi = new ProcessStartInfo(ps, $"-NoProfile -ExecutionPolicy Bypass -File \"{outerPath}\"")
+                { UseShellExecute = elevate, WindowStyle = ProcessWindowStyle.Hidden, CreateNoWindow = !elevate, WorkingDirectory = tmp };
+                if (elevate) psi.Verb = "runas";
                 using (var proc = Process.Start(psi))
                 {
                     proc.WaitForExit();
-                    var output = File.Exists(logPath) ? File.ReadAllText(logPath, Encoding.UTF8) : "";
+                    var output = File.Exists(logPath) ? File.ReadAllText(logPath, Encoding.UTF8) : "(không có output)";
                     output += $"\r\nXong sau {(int)(DateTime.Now - started).TotalSeconds}s (exit {proc.ExitCode})";
                     return (true, output.Trim(), (int)(DateTime.Now - started).TotalSeconds);
                 }
             }
-            catch (Win32Exception ex) { return (false, "Không chạy được (UAC bị huỷ hoặc không có quyền admin): " + ex.Message, 0); }
-            finally { try { File.Delete(scriptPath); File.Delete(logPath); } catch { } }
+            catch (Win32Exception ex)
+            {
+                var msg = ex.NativeErrorCode == 1223 ? "Đã huỷ ở hộp hỏi quyền admin (UAC)." : $"Không chạy được PowerShell với quyền admin: {ex.Message} ({ps})";
+                return (false, msg, 0);
+            }
+            finally { foreach (var f in new[] { innerPath, outerPath, logPath }) { try { File.Delete(f); } catch { } } }
         }
     }
 }
