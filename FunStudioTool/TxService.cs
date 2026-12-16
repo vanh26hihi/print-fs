@@ -506,14 +506,14 @@ namespace FunStudioTool
         public static ApiResult UploadQueue() => Be.Post("api/transaction/upload-image", null, "UploadImage");
 
         // ===== In lại giao dịch =====
-        public static (string Json, string Summary) PrintBody(string id, int copies)
+        public static (string Json, string Summary) PrintBody(string id, int copies, bool? matteOverride = null)
         {
             var row = GetRow(id);
             if (row == null) throw new Exception("Không tìm thấy giao dịch " + id);
-            bool matte = V.Bool(row["IsPrintingMatte"]);
+            bool matte = matteOverride ?? V.Bool(row["IsPrintingMatte"]);
             var body = new Dictionary<string, object>
             {
-                ["transactionId"] = id, ["layoutId"] = V.Long(row["LayoutId"]), ["numberOfImage"] = copies, ["isPrintingMatte"] = matte
+                ["transactionId"] = id, ["layoutId"] = V.Long(row["LayoutId"]), ["numberOfImage"] = copies, ["isPrintingMatte"] = matte, ["index"] = 0
             };
             string summary = $"In {copies} bản giao dịch {row["Code"]} (layout {row["LayoutId"]}).";
             if (V.Bool(row["IsSelfBooth"]))

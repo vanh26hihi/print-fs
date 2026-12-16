@@ -10,49 +10,49 @@ using System.Windows.Forms;
 
 namespace FunStudioTool
 {
+    // Đẩy lại giao dịch, bố cục giống form Sync Transaction của BE (FunStudioUpdate/UploadTransactionForm):
+    // lọc trạng thái / từ ngày / tìm Id, bảng có tick + trạng thái tô màu, phân trang 50, Upload + Huỷ + tiến trình.
     public class TxPage : UserControl
     {
         static readonly (string Name, string Where)[] StatusFilters =
         {
-            ("Chưa lên Admin", " AND IFNULL(t.Status, 0) <> 4"),
-            ("Tất cả trạng thái", ""),
-            ("3 · Đẩy lỗi", " AND t.Status = 3"),
-            ("2 · Chưa cập nhật", " AND t.Status = 2"),
-            ("1 · Mới tạo", " AND t.Status = 1"),
-            ("4 · Đã lên Admin", " AND t.Status = 4"),
+            ("Chưa đồng bộ (cần đẩy)", " AND IFNULL(t.Status, 0) <> 4"),
+            ("Tất cả", ""),
+            ("Tạo mới", " AND t.Status = 1"),
+            ("Tạo mới đã đồng bộ", " AND t.Status = 2"),
+            ("Cập nhật (đẩy lỗi)", " AND t.Status = 3"),
+            ("Đã đồng bộ", " AND t.Status = 4"),
             ("Selfbooth", " AND t.IsSelfBooth = 1"),
             ("Đếm ngược thiếu video", " AND t.CaptureMode = 1"),
             ("Trùng mã giao dịch", " AND t.Code IN (SELECT Code FROM Transactions WHERE IFNULL(Code, '') <> '' GROUP BY Code HAVING COUNT(*) > 1)"),
             ("Ảnh gốc selfbooth lỗi", " AND EXISTS (SELECT 1 FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3))"),
         };
-        static readonly (string Name, int? Days)[] DateFilters = { ("7 ngày", 6), ("Hôm nay", 0), ("3 ngày", 2), ("30 ngày", 29), ("Mọi ngày", null) };
+        const int PageSize = 50;
 
-        readonly TextBox txtSearch = new TextBox { Width = 220, Font = Theme.Font, Margin = new Padding(0, 4, 8, 0) };
-        readonly ComboBox cboStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200, Font = Theme.Font, Margin = new Padding(0, 4, 8, 0) };
-        readonly ComboBox cboDate = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Font = Theme.Font, Margin = new Padding(0, 4, 8, 0) };
+        readonly ComboBox cboStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 210, Font = Theme.Font, Margin = new Padding(0, 4, 12, 0) };
+        readonly DateTimePicker dtFrom = new DateTimePicker { Width = 190, Font = Theme.Font, Format = DateTimePickerFormat.Custom, CustomFormat = "dd/MM/yyyy", ShowCheckBox = true, Margin = new Padding(0, 4, 12, 0) };
+        readonly TextBox txtSearch = new TextBox { Width = 240, Font = Theme.Font, Margin = new Padding(0, 4, 12, 0) };
         readonly DataGridView grid = new DataGridView();
-        readonly Label lblCount = new Label { AutoSize = true, Font = Theme.Small, ForeColor = Theme.Muted, Margin = new Padding(8, 12, 0, 0) };
+        readonly CheckBox chkAll = new CheckBox { Size = new Size(16, 16), BackColor = Color.White };
+        readonly Label lblCount = new Label { AutoSize = true, Font = Theme.Small, ForeColor = Theme.Muted, Margin = new Padding(4, 10, 0, 0) };
         readonly Label lblBanner = new Label { Dock = DockStyle.Top, Height = 0, BackColor = Color.FromArgb(254, 226, 226), ForeColor = Theme.Red, Font = Theme.Bold, Padding = new Padding(12, 0, 12, 0), TextAlign = ContentAlignment.MiddleLeft };
-        readonly PictureBox thumb = new PictureBox { Dock = DockStyle.Top, Height = 240, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.FromArgb(46, 50, 62), Cursor = Cursors.Hand };
-        readonly Label lblAdvice = new Label { Dock = DockStyle.Top, Height = 64, Font = Theme.Bold, Padding = new Padding(0, 8, 0, 4) };
-        readonly TextBox txtDetail = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = Theme.Mono, BackColor = Color.White, BorderStyle = BorderStyle.None };
+        readonly Button btnFirst = PagerBtn("«"), btnPrev = PagerBtn("‹"), btnNext = PagerBtn("›"), btnLast = PagerBtn("»");
+        readonly Label lblPage = new Label { AutoSize = false, Size = new Size(110, 32), TextAlign = ContentAlignment.MiddleCenter, Font = Theme.Bold, Margin = new Padding(4, 0, 4, 0) };
+        readonly ProgressBar progress = new ProgressBar { Dock = DockStyle.Top, Height = 10, Visible = false };
+        readonly Label lblStatus = new Label { Dock = DockStyle.Fill, Font = new Font("Segoe UI", 10f, FontStyle.Italic), ForeColor = Theme.Muted, TextAlign = ContentAlignment.MiddleLeft, Text = "-" };
+        readonly Button btnUpload = Theme.Btn("Upload", Color.MediumSeaGreen, 170);
+        readonly Button btnCancel = Theme.Btn("Huỷ", Color.Crimson, 120);
+        readonly Button btnMore = Theme.Btn("Thêm  ▾", null, 120);
         readonly TextBox txtLog = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = Theme.Mono, BackColor = Color.White, BorderStyle = BorderStyle.None };
-        readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill, Font = Theme.Font };
-        readonly TabPage tabDetail = new TabPage("Chi tiết"), tabLog = new TabPage("Nhật ký");
-        readonly ProgressBar progress = new ProgressBar { Width = 220, Height = 20, Margin = new Padding(8, 10, 8, 0), Visible = false };
-        readonly Button btnAuto = Theme.Btn("✦ Tự xử lý", Theme.Accent);
-        readonly Button btnPush = Theme.Btn("Chỉ đẩy lại", Theme.Blue);
-        readonly Button btnRegen = Theme.Btn("Gen lại + đẩy");
-        readonly Button btnRaw = Theme.Btn("Đẩy ảnh gốc selfbooth");
-        readonly Button btnVideo = Theme.Btn("Gen lại video");
-        readonly Button btnCode = Theme.Btn("Sửa mã trùng");
-        readonly Button btnPrint = Theme.Btn("In lại");
-        readonly Button btnFolder = Theme.Btn("Mở thư mục");
-        readonly Button btnStop = Theme.Btn("Dừng", Theme.Red);
+        readonly HashSet<string> checkedIds = new HashSet<string>();
+        List<Row> allRows = new List<Row>();
+        HashSet<string> dups = new HashSet<string>();
+        int page = 1;
         CancellationTokenSource cts;
-        bool busy, loading;
-        int detailVersion;
+        bool busy, loading, filling;
         public Action<string> Status = s => { };
+
+        static Button PagerBtn(string t) { var b = Theme.Btn(t, null, 40); b.Height = 32; b.Margin = new Padding(0, 0, 4, 0); b.Font = new Font("Segoe UI Semibold", 12f); b.Padding = new Padding(0); return b; }
 
         public TxPage()
         {
@@ -60,78 +60,78 @@ namespace FunStudioTool
 
             var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 70, FlowDirection = FlowDirection.TopDown, WrapContents = false };
             header.Controls.Add(Theme.Title("Đẩy lại giao dịch", Theme.H1));
-            header.Controls.Add(Theme.Hint("Tick các giao dịch (hoặc chọn 1 dòng) rồi bấm Tự xử lý: đủ file thì đẩy lên Admin, thiếu ảnh thì gen lại rồi đẩy, ảnh gốc selfbooth lỗi được đẩy lại."));
+            header.Controls.Add(Theme.Hint("Tick các giao dịch rồi bấm Upload. Tool tự xử lý: đủ file thì đẩy lên Admin, thiếu ảnh thì gen lại, mã trùng thì đổi mã, thiếu video thì gen lại video."));
 
-            // Thanh lọc
-            var filter = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 48, WrapContents = false, Padding = new Padding(0, 4, 0, 0) };
-            SetCue(txtSearch, "Tìm mã / Id giao dịch...");
+            // Thanh lọc (giống BE: trạng thái · từ ngày · tìm Id)
+            var filter = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, WrapContents = false };
             foreach (var f in StatusFilters) cboStatus.Items.Add(f.Name);
-            foreach (var f in DateFilters) cboDate.Items.Add(f.Name);
-            cboStatus.SelectedIndex = 0; cboDate.SelectedIndex = 0;
-            var btnReload = Theme.Btn("⟳ Làm mới"); btnReload.AutoSize = false; btnReload.Width = 120; btnReload.Height = 32; btnReload.Margin = new Padding(0, 2, 8, 0);
-            filter.Controls.AddRange(new Control[] { txtSearch, cboStatus, cboDate, btnReload, lblCount });
+            cboStatus.SelectedIndex = 0;
+            dtFrom.Value = DateTime.Today.AddDays(-6); dtFrom.Checked = true;
+            SetCue(txtSearch, "Tìm mã / Id giao dịch...");
+            var btnReload = Theme.Btn("⟳  Làm mới", null, 120); btnReload.Height = 32; btnReload.Margin = new Padding(0, 3, 12, 0);
+            filter.Controls.AddRange(new Control[] { Lbl("Trạng thái"), cboStatus, Lbl("Từ ngày"), dtFrom, txtSearch, btnReload, lblCount });
 
-            // Thanh hành động
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Padding = new Padding(0, 6, 0, 2) };
-            btnStop.Visible = false;
-            actions.Controls.AddRange(new Control[] { btnAuto, btnPush, btnRegen, btnVideo, btnCode, btnRaw, btnPrint, btnFolder, progress, btnStop });
-
-            // Bảng giao dịch
+            // Bảng
             SetupGrid();
-            var gridCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(10), Margin = new Padding(0) };
-            gridCard.Controls.Add(grid);
+            var gridCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(12, 10, 12, 8) };
+            var pager = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, WrapContents = false, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(0, 8, 0, 0), BackColor = Theme.Card };
+            pager.Controls.AddRange(new Control[] { btnLast, btnNext, lblPage, btnPrev, btnFirst });
+            gridCard.Controls.Add(grid); gridCard.Controls.Add(pager);
 
-            // Bên phải: ảnh + chẩn đoán + nhật ký
-            var right = new Card { Dock = DockStyle.Right, Width = 470, Padding = new Padding(14) };
-            var spacer = new Panel { Dock = DockStyle.Right, Width = 14 };
-            tabDetail.BackColor = Color.White; tabLog.BackColor = Color.White;
-            tabDetail.Padding = new Padding(6); tabLog.Padding = new Padding(6);
-            tabDetail.Controls.Add(txtDetail); tabLog.Controls.Add(txtLog);
-            tabs.TabPages.Add(tabDetail); tabs.TabPages.Add(tabLog);
-            right.Controls.Add(tabs);
-            right.Controls.Add(lblAdvice);
-            right.Controls.Add(thumb);
+            // Thanh dưới: tiến trình + trạng thái | Thêm · Huỷ · Upload
+            var bottom = new Card { Dock = DockStyle.Bottom, Height = 76, Padding = new Padding(16, 10, 16, 10) };
+            var btns = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 440, WrapContents = false, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Card, Padding = new Padding(0, 2, 0, 0) };
+            foreach (var b in new[] { btnUpload, btnCancel, btnMore }) { b.Height = 46; b.Margin = new Padding(10, 0, 0, 0); }
+            btnUpload.Font = new Font("Segoe UI Semibold", 12f);
+            btns.Controls.AddRange(new Control[] { btnUpload, btnCancel, btnMore });
+            var statusWrap = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Card, Padding = new Padding(0, 4, 16, 4) };
+            statusWrap.Controls.Add(lblStatus); statusWrap.Controls.Add(progress);
+            bottom.Controls.Add(statusWrap); bottom.Controls.Add(btns);
+            var gap = new Panel { Dock = DockStyle.Bottom, Height = 12 };
 
-            var body = new Panel { Dock = DockStyle.Fill };
-            body.Controls.Add(gridCard);
-            body.Controls.Add(spacer);
-            body.Controls.Add(right);
-
-            Controls.Add(body);
-            Controls.Add(actions);
+            Controls.Add(gridCard);
+            Controls.Add(gap);
+            Controls.Add(bottom);
             Controls.Add(filter);
             Controls.Add(lblBanner);
             Controls.Add(header);
 
+            // Menu Thêm
+            var menu = new ContextMenuStrip { Font = Theme.Font, ShowImageMargin = false };
+            menu.Items.Add("Chỉ đẩy lại (không gen ảnh)", null, async (s, e) => await BatchAsync("Push"));
+            menu.Items.Add("Gen lại ảnh + đẩy", null, async (s, e) => await BatchAsync("Regen"));
+            menu.Items.Add("Gen lại video đếm ngược", null, async (s, e) => await BatchAsync("Video"));
+            menu.Items.Add("Sửa mã giao dịch trùng (001 → 0001)", null, async (s, e) => await RenameAsync());
+            menu.Items.Add("Đẩy lại ảnh gốc selfbooth", null, async (s, e) => await RawAsync());
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("In lại giao dịch đang chọn", null, async (s, e) => await PrintAsync());
+            menu.Items.Add("Mở thư mục ảnh", null, (s, e) => OpenFolder());
+            menu.Items.Add("Xem chi tiết / chẩn đoán", null, async (s, e) => await ShowDetailAsync());
+            menu.Items.Add("Xem nhật ký", null, (s, e) => ShowLog());
+            btnMore.Click += (s, e) => menu.Show(btnMore, new Point(0, -menu.PreferredSize.Height));
+            grid.ContextMenuStrip = menu;
+
             var tip = new ToolTip();
-            tip.SetToolTip(btnAuto, "Cho từng giao dịch đã tick (hoặc dòng đang chọn): đủ file thì đẩy, thiếu ảnh thì gen lại rồi đẩy, đẩy lại ảnh gốc selfbooth lỗi.");
-            tip.SetToolTip(btnPush, "Chỉ gọi processvideo để đẩy lên Admin. Thiếu ảnh .png thì bỏ qua.");
-            tip.SetToolTip(btnRegen, "Gen lại ảnh (processimage) rồi đẩy lên Admin.");
-            tip.SetToolTip(btnRaw, "Đưa ảnh gốc selfbooth lỗi / kẹt về chờ đẩy và gọi BE đẩy lại. Không tick gì = mọi giao dịch có ảnh gốc lỗi.");
-            tip.SetToolTip(btnVideo, "Giao dịch chụp đếm ngược chưa có video: BE ghép lại {id}.mp4 từ các file .avi (cần đủ .avi).");
-            tip.SetToolTip(btnCode, "Đổi mã giao dịch bị trùng thành nhiều số 0 hơn (001 -> 0001) để Admin nhận. Chỉ đổi giao dịch chưa lên Admin.");
-            tip.SetToolTip(btnPrint, "In lại giao dịch đang chọn qua BE.");
+            tip.SetToolTip(btnUpload, "Đẩy các giao dịch đã tick (hoặc dòng đang chọn) lên Admin, tự gen lại ảnh / video / đổi mã trùng khi cần.");
+            tip.SetToolTip(dtFrom, "Bỏ tick ô ngày = mọi ngày");
+            btnCancel.Enabled = false; btnCancel.BackColor = Color.FromArgb(232, 234, 240);
 
             btnReload.Click += async (s, e) => await LoadAsync();
             cboStatus.SelectedIndexChanged += async (s, e) => await LoadAsync();
-            cboDate.SelectedIndexChanged += async (s, e) => await LoadAsync();
+            dtFrom.ValueChanged += async (s, e) => await LoadAsync();
             txtSearch.KeyDown += async (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await LoadAsync(); } };
-            grid.SelectionChanged += async (s, e) => await ShowDetailAsync();
-            grid.CellContentClick += (s, e) => { if (e.ColumnIndex == 0) grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
-            grid.CellValueChanged += (s, e) => { if (e.ColumnIndex == 0) UpdateCount(); };
-            grid.CellDoubleClick += (s, e) => OpenFolder();
-            btnAuto.Click += async (s, e) => await BatchAsync("Auto");
-            btnPush.Click += async (s, e) => await BatchAsync("Push");
-            btnRegen.Click += async (s, e) => await BatchAsync("Regen");
-            btnRaw.Click += async (s, e) => await RawAsync();
-            btnVideo.Click += async (s, e) => await BatchAsync("Video");
-            btnCode.Click += async (s, e) => await RenameAsync();
-            btnPrint.Click += async (s, e) => await PrintAsync();
-            btnFolder.Click += (s, e) => OpenFolder();
-            btnStop.Click += (s, e) => { cts?.Cancel(); btnStop.Enabled = false; Log.Ui("Đang dừng sau giao dịch hiện tại..."); };
-            thumb.Click += (s, e) => OpenFolder();
+            txtSearch.TextChanged += async (s, e) => { if (txtSearch.Text.Length == 0 || txtSearch.Text.Length >= 3) await LoadAsync(); };
+            btnFirst.Click += (s, e) => ShowRows(1);
+            btnPrev.Click += (s, e) => ShowRows(page - 1);
+            btnNext.Click += (s, e) => ShowRows(page + 1);
+            btnLast.Click += (s, e) => ShowRows(int.MaxValue);
+            btnUpload.Click += async (s, e) => await BatchAsync("Auto");
+            btnCancel.Click += (s, e) => { cts?.Cancel(); btnCancel.Enabled = false; lblStatus.Text = "Đang huỷ quá trình upload..."; Log.Ui("Đang dừng sau giao dịch hiện tại..."); };
+            grid.CellDoubleClick += async (s, e) => { if (e.RowIndex >= 0) await ShowDetailAsync(); };
             Log.Line += line => { if (IsHandleCreated) BeginInvoke((Action)(() => txtLog.AppendText(line + "\r\n"))); };
         }
+
+        static Label Lbl(string t) => new Label { Text = t, AutoSize = true, Font = Theme.Small, ForeColor = Theme.Muted, Margin = new Padding(0, 10, 6, 0) };
 
         void SetupGrid()
         {
@@ -139,46 +139,52 @@ namespace FunStudioTool
             grid.AllowUserToAddRows = false; grid.AllowUserToDeleteRows = false; grid.AllowUserToResizeRows = false;
             grid.RowHeadersVisible = false; grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect; grid.MultiSelect = false;
             grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill; grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
-            grid.GridColor = Theme.Border; grid.EnableHeadersVisualStyles = false; grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
-            grid.ColumnHeadersHeight = 38; grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.White, ForeColor = Theme.Muted, Font = Theme.Bold, SelectionBackColor = Color.White, Padding = new Padding(4, 0, 0, 0) };
-            grid.DefaultCellStyle = new DataGridViewCellStyle { Font = Theme.Font, ForeColor = Theme.Text, SelectionBackColor = Color.FromArgb(253, 236, 242), SelectionForeColor = Theme.Text, Padding = new Padding(4, 0, 0, 0) };
-            grid.RowTemplate.Height = 36;
+            grid.GridColor = Color.FromArgb(238, 240, 245); grid.EnableHeadersVisualStyles = false; grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
+            grid.ColumnHeadersHeight = 40; grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+            grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(248, 249, 252), ForeColor = Theme.Muted, Font = Theme.Bold, SelectionBackColor = Color.FromArgb(248, 249, 252), Padding = new Padding(6, 0, 0, 0) };
+            grid.DefaultCellStyle = new DataGridViewCellStyle { Font = Theme.Font, ForeColor = Theme.Text, SelectionBackColor = Color.FromArgb(253, 236, 242), SelectionForeColor = Theme.Text, Padding = new Padding(6, 0, 0, 0) };
+            grid.RowTemplate.Height = 40;
             typeof(DataGridView).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?.SetValue(grid, true);
-            grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "chk", HeaderText = "", FillWeight = 12, MinimumWidth = 36 });
-            void Col(string name, string header, float weight) => grid.Columns.Add(new DataGridViewTextBoxColumn { Name = name, HeaderText = header, FillWeight = weight, ReadOnly = true, SortMode = DataGridViewColumnSortMode.Automatic });
-            Col("code", "Mã", 75); Col("date", "Ngày", 60); Col("layout", "Layout", 32); Col("status", "Trạng thái", 70); Col("type", "Loại", 50); Col("raw", "Ảnh gốc", 45); Col("id", "Id", 60);
-            var chkHeader = new CheckBox { Size = new Size(16, 16), BackColor = Color.White };
-            grid.Controls.Add(chkHeader);
-            grid.ColumnWidthChanged += (s, e) => PlaceHeaderCheck(chkHeader);
-            grid.SizeChanged += (s, e) => PlaceHeaderCheck(chkHeader);
-            grid.HandleCreated += (s, e) => BeginInvoke((Action)(() => PlaceHeaderCheck(chkHeader)));
-            chkHeader.CheckedChanged += (s, e) =>
+            grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "chk", HeaderText = "", FillWeight = 8, MinimumWidth = 40 });
+            void Col(string name, string header, float weight) => grid.Columns.Add(new DataGridViewTextBoxColumn { Name = name, HeaderText = header, FillWeight = weight, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
+            Col("code", "Mã giao dịch", 60); Col("date", "Giờ giao dịch", 40); Col("status", "Trạng thái", 45); Col("note", "Ghi chú", 55); Col("id", "ID", 70);
+            grid.Columns["id"].DefaultCellStyle.ForeColor = Theme.Muted; grid.Columns["id"].DefaultCellStyle.Font = Theme.Small;
+            grid.Controls.Add(chkAll);
+            grid.ColumnWidthChanged += (s, e) => PlaceHeaderCheck();
+            grid.SizeChanged += (s, e) => PlaceHeaderCheck();
+            grid.HandleCreated += (s, e) => BeginInvoke((Action)PlaceHeaderCheck);
+            chkAll.CheckedChanged += (s, e) =>
             {
+                if (filling) return;
                 grid.EndEdit();
-                foreach (DataGridViewRow r in grid.Rows) r.Cells[0].Value = chkHeader.Checked;
+                foreach (DataGridViewRow r in grid.Rows) r.Cells[0].Value = chkAll.Checked;
+            };
+            grid.CurrentCellDirtyStateChanged += (s, e) => { if (grid.CurrentCell is DataGridViewCheckBoxCell && grid.IsCurrentCellDirty) grid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
+            grid.CellValueChanged += (s, e) =>
+            {
+                if (e.RowIndex < 0 || e.ColumnIndex != 0 || filling) return;
+                var id = V.Str(grid.Rows[e.RowIndex].Cells["id"].Value);
+                if (grid.Rows[e.RowIndex].Cells[0].Value is bool b && b) checkedIds.Add(id); else checkedIds.Remove(id);
                 UpdateCount();
             };
-            grid.CellFormatting += (s, e) =>
-            {
-                if (e.RowIndex < 0 || grid.Columns[e.ColumnIndex].Name != "status") return;
-                var st = grid.Rows[e.RowIndex].Tag is Row r ? V.Int(r["Status"]) : 0;
-                e.CellStyle.ForeColor = st == 4 ? Theme.Green : st == 3 ? Theme.Red : st == 2 ? Theme.Orange : Theme.Muted;
-                e.CellStyle.Font = Theme.Bold;
-            };
+            // Trạng thái: viên màu giống BE (Tạo mới xanh thép, Tạo mới đã đồng bộ xanh lá, Cập nhật vàng, Đã đồng bộ xanh đậm)
             grid.CellPainting += (s, e) =>
             {
-                if (e.RowIndex < 0 || grid.Columns[e.ColumnIndex].Name != "raw") return;
-                var text = V.Str(e.Value);
-                if (text.Contains("lỗi")) { e.CellStyle.ForeColor = Theme.Red; e.CellStyle.SelectionForeColor = Theme.Red; }
+                if (e.RowIndex < 0 || grid.Columns[e.ColumnIndex].Name != "status") return;
+                e.PaintBackground(e.CellBounds, (e.State & DataGridViewElementStates.Selected) != 0);
+                var st = grid.Rows[e.RowIndex].Tag is Row r ? V.Int(r["Status"]) : 0;
+                TxStatus.DrawPill(e.Graphics, new Rectangle(e.CellBounds.X + 6, e.CellBounds.Y, e.CellBounds.Width - 12, e.CellBounds.Height), st, Theme.Small);
+                e.Handled = true;
             };
         }
 
-        void PlaceHeaderCheck(CheckBox c)
+        void PlaceHeaderCheck()
         {
             if (grid.Columns.Count == 0) return;
             var rect = grid.GetCellDisplayRectangle(0, -1, true);
-            c.Location = new Point(rect.X + (rect.Width - c.Width) / 2, rect.Y + (rect.Height - c.Height) / 2);
+            chkAll.Location = new Point(rect.X + (rect.Width - chkAll.Width) / 2, rect.Y + (rect.Height - chkAll.Height) / 2);
+            chkAll.BackColor = grid.ColumnHeadersDefaultCellStyle.BackColor;
+            chkAll.BringToFront();
         }
 
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -198,8 +204,9 @@ namespace FunStudioTool
         List<string> TargetIds()
         {
             grid.EndEdit();
-            var ids = grid.Rows.Cast<DataGridViewRow>().Where(r => r.Cells[0].Value is bool b && b).Select(r => V.Str(r.Cells["id"].Value)).ToList();
-            if (ids.Count == 0 && grid.CurrentRow != null) ids.Add(V.Str(grid.CurrentRow.Cells["id"].Value));
+            var visible = new HashSet<string>(allRows.Select(r => V.Str(r["Id"])));
+            var ids = allRows.Select(r => V.Str(r["Id"])).Where(checkedIds.Contains).ToList();
+            if (ids.Count == 0 && SelectedId != null) ids.Add(SelectedId);
             return ids;
         }
 
@@ -207,8 +214,9 @@ namespace FunStudioTool
 
         void UpdateCount()
         {
-            int n = grid.Rows.Cast<DataGridViewRow>().Count(r => r.Cells[0].Value is bool b && b);
-            lblCount.Text = $"{grid.Rows.Count} giao dịch" + (n > 0 ? $"  ·  đã tick {n}" : "");
+            int n = allRows.Count(r => checkedIds.Contains(V.Str(r["Id"])));
+            lblCount.Text = $"{allRows.Count} giao dịch" + (n > 0 ? $"  ·  đã tick {n}" : "");
+            btnUpload.Text = n > 0 ? $"Upload ({n})" : "Upload";
         }
 
         public async Task LoadAsync()
@@ -222,9 +230,8 @@ namespace FunStudioTool
             if (search != "") { where += " AND (t.Id LIKE @s OR t.Code LIKE @s)"; p.Add("@s"); p.Add("%" + search + "%"); }
             var sf = StatusFilters[Math.Max(0, cboStatus.SelectedIndex)];
             if (sf.Where.Contains("UploadTransactionQueues") && !Db.TableExists("UploadTransactionQueues")) { } else where += sf.Where;
-            var days = DateFilters[Math.Max(0, cboDate.SelectedIndex)].Days;
-            if (days.HasValue) { where += " AND t.RecordAt >= @from"; p.Add("@from"); p.Add(DateTime.Today.AddDays(-days.Value).ToString("yyyy-MM-dd")); }
-            List<Row> rows = null; string error = null; HashSet<string> dups = new HashSet<string>();
+            if (dtFrom.Checked && search == "") { where += " AND t.RecordAt >= @from"; p.Add("@from"); p.Add(dtFrom.Value.Date.ToString("yyyy-MM-dd")); }
+            List<Row> rows = null; string error = null; HashSet<string> d = new HashSet<string>();
             bool onlyMissingVideo = sf.Name == "Đếm ngược thiếu video";
             Status("Đang tải danh sách giao dịch...");
             await Task.Run(() =>
@@ -234,46 +241,63 @@ namespace FunStudioTool
                     var raw = Db.TableExists("UploadTransactionQueues")
                         ? ", (SELECT COUNT(*) FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id) AS RawTotal, (SELECT COUNT(*) FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3)) AS RawBad"
                         : ", 0 AS RawTotal, 0 AS RawBad";
-                    rows = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.CaptureMode, t.CreatedTime{raw} FROM Transactions t{where} ORDER BY t.RecordAt DESC LIMIT {(onlyMissingVideo ? 5000 : 1000)}", p.ToArray());
+                    rows = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.CaptureMode, t.CreatedTime{raw} FROM Transactions t{where} ORDER BY t.RecordAt DESC LIMIT 5000", p.ToArray());
                     foreach (var r in rows) r["Mp4Missing"] = V.Int(r["CaptureMode"]) == 1 && Tx.Mp4Missing(V.Str(r["Id"]));
-                    if (onlyMissingVideo) rows = rows.Where(r => (bool)r["Mp4Missing"]).Take(1000).ToList();
-                    dups = Tx.DuplicateCodes();
+                    if (onlyMissingVideo) rows = rows.Where(r => (bool)r["Mp4Missing"]).ToList();
+                    d = Tx.DuplicateCodes();
                 }
                 catch (Exception ex) { error = ex.Message; }
             });
             loading = false;
             if (error != null) { Status("Lỗi đọc DB: " + error); lblCount.Text = "Lỗi đọc DB: " + error; return; }
+            allRows = rows; dups = d;
+            int idx = keep == null ? -1 : allRows.FindIndex(r => V.Str(r["Id"]) == keep);
+            ShowRows(idx >= 0 ? idx / PageSize + 1 : 1, keep);
+            Status(allRows.Count >= 5000 ? "Hiện 5000 giao dịch mới nhất, lọc thêm để thu hẹp." : "Sẵn sàng");
+        }
+
+        int TotalPages => Math.Max(1, (allRows.Count + PageSize - 1) / PageSize);
+
+        void ShowRows(int p, string keep = null)
+        {
+            grid.EndEdit();
+            page = Math.Max(1, Math.Min(TotalPages, p));
+            filling = true;
             grid.SuspendLayout();
             grid.Rows.Clear();
-            foreach (var r in rows)
+            foreach (var r in allRows.Skip((page - 1) * PageSize).Take(PageSize))
             {
+                var id = V.Str(r["Id"]);
                 var date = V.Date(r["RecordAt"]);
-                var type = new List<string>();
-                if (V.Bool(r["IsSelfBooth"])) type.Add("Selfbooth");
-                if (V.Int(r["CaptureMode"]) == 1) type.Add((bool)r["Mp4Missing"] ? "Video ⚠ thiếu mp4" : "Video");
+                var note = new List<string>();
                 bool dup = dups.Contains(V.Str(r["Code"]));
+                if (dup) note.Add("⚠ Trùng mã");
+                if (V.Bool(r["IsSelfBooth"])) note.Add("Selfbooth");
+                if (V.Int(r["CaptureMode"]) == 1) note.Add((bool)r["Mp4Missing"] ? "⚠ Thiếu video" : "Video");
                 int rawTotal = V.Int(r["RawTotal"]), rawBad = V.Int(r["RawBad"]);
-                int i = grid.Rows.Add(false, V.Str(r["Code"]) + (dup ? "  ⚠ trùng" : ""), date?.ToString("dd/MM HH:mm") ?? V.Str(r["RecordAt"]), V.Str(r["LayoutId"]), Tx.StatusText(r["Status"]),
-                    type.Count == 0 ? "Thường" : string.Join(", ", type), rawTotal == 0 ? "" : rawBad > 0 ? $"{rawBad} lỗi / {rawTotal}" : $"OK {rawTotal}", V.Str(r["Id"]));
+                if (rawBad > 0) note.Add($"⚠ Ảnh gốc lỗi {rawBad}/{rawTotal}");
+                int i = grid.Rows.Add(checkedIds.Contains(id), V.Str(r["Code"]), date?.ToString("dd/MM/yyyy HH:mm") ?? V.Str(r["RecordAt"]), "", string.Join(" · ", note), id);
                 grid.Rows[i].Tag = r;
                 grid.Rows[i].Cells["status"].ToolTipText = Tx.AutoRetryHint(r);
-                if (dup) { grid.Rows[i].Cells["code"].Style.ForeColor = Theme.Red; grid.Rows[i].Cells["code"].Style.SelectionForeColor = Theme.Red; grid.Rows[i].Cells["code"].ToolTipText = "Mã giao dịch bị trùng với giao dịch khác trên máy"; }
-                if ((bool)r["Mp4Missing"]) { grid.Rows[i].Cells["type"].Style.ForeColor = Theme.Orange; grid.Rows[i].Cells["type"].Style.SelectionForeColor = Theme.Orange; }
+                if (note.Any(n => n.StartsWith("⚠"))) { grid.Rows[i].Cells["note"].Style.ForeColor = Theme.Orange; grid.Rows[i].Cells["note"].Style.SelectionForeColor = Theme.Orange; }
+                if (dup) { grid.Rows[i].Cells["code"].Style.ForeColor = Theme.Red; grid.Rows[i].Cells["code"].Style.SelectionForeColor = Theme.Red; }
             }
             grid.ResumeLayout();
-            foreach (var c in grid.Controls.OfType<CheckBox>()) { PlaceHeaderCheck(c); c.BringToFront(); }
-            var again = grid.Rows.Cast<DataGridViewRow>().FirstOrDefault(r => V.Str(r.Cells["id"].Value) == keep);
+            chkAll.Checked = grid.Rows.Count > 0 && grid.Rows.Cast<DataGridViewRow>().All(x => x.Cells[0].Value is bool b && b);
+            filling = false;
+            PlaceHeaderCheck();
+            var again = keep == null ? null : grid.Rows.Cast<DataGridViewRow>().FirstOrDefault(x => V.Str(x.Cells["id"].Value) == keep);
             if (again != null) grid.CurrentCell = again.Cells[1];
+            lblPage.Text = $"Trang {page} / {TotalPages}";
+            btnFirst.Enabled = btnPrev.Enabled = page > 1;
+            btnNext.Enabled = btnLast.Enabled = page < TotalPages;
             UpdateCount();
-            Status(rows.Count >= 1000 ? "Hiện 1000 giao dịch mới nhất, lọc thêm để thu hẹp." : "Sẵn sàng");
-            await ShowDetailAsync();
         }
 
         async Task ShowDetailAsync()
         {
             var id = SelectedId;
-            int version = ++detailVersion;
-            if (id == null) { txtDetail.Text = ""; lblAdvice.Text = ""; SetThumb(null); return; }
+            if (id == null) return;
             Diagnosis d = null; Bitmap img = null; string error = null;
             await Task.Run(() =>
             {
@@ -282,27 +306,45 @@ namespace FunStudioTool
                     d = Tx.Diagnose(id);
                     var file = Path.Combine(Cfg.FolderImage, id, id + ".png");
                     if (File.Exists(file))
-                    {
                         using (var full = PrintRender.LoadUnlocked(file))
                         {
-                            double s = Math.Min(1.0, 600.0 / Math.Max(full.Width, full.Height));
+                            double s = Math.Min(1.0, 700.0 / Math.Max(full.Width, full.Height));
                             img = new Bitmap(full, Math.Max(1, (int)(full.Width * s)), Math.Max(1, (int)(full.Height * s)));
                         }
-                    }
                 }
                 catch (Exception ex) { error = ex.Message; }
             });
-            if (version != detailVersion) { img?.Dispose(); return; }
-            SetThumb(img);
-            if (error != null) { txtDetail.Text = "Lỗi: " + error; lblAdvice.Text = ""; return; }
-            var action = d.Action == "RegenVideo" ? "Bấm Tự xử lý (hoặc Gen lại video)." : d.Action == "Push" ? "Bấm Tự xử lý (hoặc Chỉ đẩy lại)." : d.Action == "RegenPush" ? "Bấm Tự xử lý (gen ảnh rồi đẩy)." :
-                         d.Action == "Blocked" ? "Tool không tự xử lý được, cần kiểm tra tay." : d.RawBad > 0 ? "Bấm Tự xử lý để đẩy lại ảnh gốc." : "Không cần làm gì.";
-            lblAdvice.Text = d.Summary + "\r\n→ " + action;
-            lblAdvice.ForeColor = d.Action == "Blocked" ? Theme.Red : d.Action == "None" ? (d.RawBad > 0 ? Theme.Orange : Theme.Green) : Theme.Blue;
-            txtDetail.Text = string.Join("\r\n", d.Lines);
+            using (var f = new Form { Text = "Chi tiết giao dịch " + id, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(1000, 640), Font = Theme.Font, BackColor = Theme.Bg, MinimizeBox = false })
+            {
+                var pic = new PictureBox { Dock = DockStyle.Left, Width = 340, SizeMode = PictureBoxSizeMode.Zoom, Image = img, BackColor = Color.FromArgb(241, 243, 247) };
+                var advice = new Label { Dock = DockStyle.Top, Height = 70, Font = Theme.Bold, Padding = new Padding(14, 10, 14, 4) };
+                var txt = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = Theme.Mono, BackColor = Color.White, BorderStyle = BorderStyle.None };
+                if (error != null) { advice.Text = "Lỗi: " + error; advice.ForeColor = Theme.Red; }
+                else
+                {
+                    var action = d.Action == "RegenVideo" ? "Bấm Upload (tool sẽ gen lại video)." : d.Action == "Push" ? "Bấm Upload." : d.Action == "RegenPush" ? "Bấm Upload (tool gen ảnh rồi đẩy)." :
+                                 d.Action == "Blocked" ? "Tool không tự xử lý được, cần kiểm tra tay." : d.RawBad > 0 ? "Bấm Upload để đẩy lại ảnh gốc." : "Không cần làm gì.";
+                    advice.Text = d.Summary + "\r\n→ " + action;
+                    advice.ForeColor = d.Action == "Blocked" ? Theme.Red : d.Action == "None" ? (d.RawBad > 0 ? Theme.Orange : Theme.Green) : Theme.Blue;
+                    txt.Text = string.Join("\r\n", d.Lines);
+                }
+                var right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12, 0, 0, 0) };
+                right.Controls.Add(txt); right.Controls.Add(advice);
+                f.Controls.Add(right); f.Controls.Add(pic);
+                f.ShowDialog(this);
+                img?.Dispose();
+            }
         }
 
-        void SetThumb(Bitmap img) { var old = thumb.Image; thumb.Image = img; old?.Dispose(); }
+        void ShowLog()
+        {
+            using (var f = new Form { Text = "Nhật ký đẩy lại", StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(1000, 600), Font = Theme.Font, BackColor = Color.White, MinimizeBox = false })
+            {
+                f.Controls.Add(txtLog);
+                f.ShowDialog(this);
+                f.Controls.Remove(txtLog);
+            }
+        }
 
         void OpenFolder()
         {
@@ -312,20 +354,21 @@ namespace FunStudioTool
             else MessageBox.Show(this, "Không có thư mục ảnh:\r\n" + dir, "Mở thư mục");
         }
 
+        void SetBusy(bool on, int max = 0)
+        {
+            busy = on;
+            btnUpload.Enabled = btnMore.Enabled = !on;
+            btnCancel.Enabled = on; btnCancel.BackColor = on ? Color.Crimson : Color.FromArgb(232, 234, 240);
+            progress.Visible = on;
+            if (on) { progress.Maximum = Math.Max(1, max); progress.Value = 0; lblStatus.Text = $"Đang xử lý 0/{max}..."; }
+        }
+
         bool ConfirmApiUrl()
         {
             if (!Cfg.ApiUrlWrong) return true;
             var a = MessageBox.Show(this, $"BE đang trỏ ApiUrl = {Cfg.BeApiUrl}\r\nAdmin đúng là {Cfg.ExpectedApiUrl}\r\n\r\nĐẩy qua BE thì dữ liệu sẽ lên SAI server. Nên sửa Web.config của BE trước.\r\n\r\nVẫn đẩy?", "Sai server", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (a == DialogResult.Yes) Log.Ui("Người dùng vẫn đẩy dù BE trỏ " + Cfg.BeApiUrl);
             return a == DialogResult.Yes;
-        }
-
-        void SetBusy(bool on, int max = 0)
-        {
-            busy = on;
-            foreach (var b in new[] { btnAuto, btnPush, btnRegen, btnVideo, btnCode, btnRaw, btnPrint }) b.Enabled = !on;
-            progress.Visible = on; btnStop.Visible = on; btnStop.Enabled = on;
-            if (on) { progress.Maximum = Math.Max(1, max); progress.Value = 0; tabs.SelectedTab = tabLog; }
         }
 
         async Task BatchAsync(string mode)
@@ -378,15 +421,17 @@ namespace FunStudioTool
                         if (o.Skipped) skip++; else if (o.Ok) ok++; else fail++;
                     }
                     catch (Exception ex) { fail++; Log.Ui($"  [{n}] {id} LỖI: {ex.Message}"); }
-                    Ui(() => progress.Value = Math.Min(progress.Maximum, n));
+                    int done = n; Ui(() => { progress.Value = Math.Min(progress.Maximum, done); lblStatus.Text = $"Đã xử lý giao dịch {done}/{ids.Count}  ·  {ok} thành công, {fail} lỗi, {skip} bỏ qua"; });
                 }
                 if (raw > 0) { var up = Tx.UploadQueue(); Log.Ui($"  Đẩy {raw} ảnh gốc selfbooth: upload-image -> {up.Code}"); }
             });
             Log.Ui($"===== Xong: {ok} thành công, {fail} lỗi, {skip} bỏ qua / không cần làm =====");
+            bool cancelled = ct.IsCancellationRequested;
             SetBusy(false);
+            lblStatus.Text = (cancelled ? "ĐÃ HUỶ" : "XONG") + $" ({ok + fail + skip}/{ids.Count})  ·  {ok} thành công, {fail} lỗi, {skip} bỏ qua";
             Status($"{title}: {ok} thành công, {fail} lỗi, {skip} bỏ qua.");
             await LoadAsync();
-            MessageBox.Show(this, $"{title}\r\n\r\nThành công: {ok}\r\nLỗi: {fail}\r\nBỏ qua / không cần làm: {skip}" + (raw > 0 ? $"\r\nẢnh gốc selfbooth đẩy lại: {raw} file" : "") + "\r\n\r\nChi tiết ở tab Nhật ký.", "Xong", MessageBoxButtons.OK, fail > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+            MessageBox.Show(this, $"{title}\r\n\r\nThành công: {ok}\r\nLỗi: {fail}\r\nBỏ qua / không cần làm: {skip}" + (raw > 0 ? $"\r\nẢnh gốc selfbooth đẩy lại: {raw} file" : "") + "\r\n\r\nChi tiết: Thêm → Xem nhật ký.", "Xong", MessageBoxButtons.OK, fail > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
         async Task RawAsync()
@@ -394,7 +439,7 @@ namespace FunStudioTool
             if (busy) return;
             if (!Db.TableExists("UploadTransactionQueues")) { MessageBox.Show(this, "Bản BE trên máy chưa có bảng UploadTransactionQueues.", "Ảnh gốc"); return; }
             grid.EndEdit();
-            var ids = grid.Rows.Cast<DataGridViewRow>().Where(r => r.Cells[0].Value is bool b && b).Select(r => V.Str(r.Cells["id"].Value)).ToList();
+            var ids = allRows.Select(r => V.Str(r["Id"])).Where(checkedIds.Contains).ToList();
             bool all = ids.Count == 0;
             List<string> plan = new List<string>(); int failed = 0, stuck = 0, missing = 0;
             await Task.Run(() =>

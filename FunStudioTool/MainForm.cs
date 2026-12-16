@@ -139,7 +139,9 @@ namespace FunStudioTool
     public class MainForm : Form
     {
         readonly Panel content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
-        readonly PrintPage printPage = new PrintPage { Dock = DockStyle.Fill };
+        readonly PrintPage printPage = new PrintPage { Dock = DockStyle.Fill, Visible = false };
+        readonly TxPrintPage txPrintPage = new TxPrintPage { Dock = DockStyle.Fill };
+        bool externalPrint, txPrintLoaded;
         readonly TxPage txPage = new TxPage { Dock = DockStyle.Fill };
         readonly ToolsPage toolsPage = new ToolsPage { Dock = DockStyle.Fill };
         readonly Label lblStatus = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = Theme.Small, ForeColor = Theme.Muted, Padding = new Padding(16, 0, 0, 0) };
@@ -175,14 +177,16 @@ namespace FunStudioTool
             statusBar.Controls.Add(lblStatus);
             statusBar.Paint += (s, e) => e.Graphics.DrawLine(new Pen(Theme.Border), 0, 0, statusBar.Width, 0);
 
-            content.Controls.Add(printPage); content.Controls.Add(txPage); content.Controls.Add(toolsPage);
+            content.Controls.Add(printPage); content.Controls.Add(txPrintPage); content.Controls.Add(txPage); content.Controls.Add(toolsPage);
             Controls.Add(content);
             Controls.Add(statusBar);
             Controls.Add(side);
             _ = accentBar;
 
             Action<string> status = s => { if (IsHandleCreated) BeginInvoke((Action)(() => lblStatus.Text = s)); else lblStatus.Text = s; };
-            printPage.Status = status; txPage.Status = status; toolsPage.Status = status;
+            printPage.Status = status; txPrintPage.Status = status; txPage.Status = status;
+            txPrintPage.External = () => { externalPrint = true; ShowPage(0); };
+            printPage.Back = () => { externalPrint = false; ShowPage(0); }; toolsPage.Status = status;
             toolsPage.Reloaded = () => { UpdateSideInfo(); txPage.UpdateBanner(); if (txPage.Visible) _ = txPage.LoadAsync(); };
             for (int i = 0; i < nav.Length; i++) { int k = i; nav[i].Click += (s, e) => ShowPage(k); }
             ResumeLayout(false);
@@ -204,10 +208,10 @@ namespace FunStudioTool
         }
 
         public PrintPage PrintPageForTest => printPage;
-        public void ShowPageForTest(int page) => ShowPage(page);
+        public void ShowPageForTest(int page) { externalPrint = page < 0; ShowPage(Math.Max(0, page)); }
         void ShowPage(int page)
         {
-            printPage.Visible = page == 0; txPage.Visible = page == 1; toolsPage.Visible = page == 2;
+            printPage.Visible = page == 0 && externalPrint; txPrintPage.Visible = page == 0 && !externalPrint; txPage.Visible = page == 1; toolsPage.Visible = page == 2;
             for (int i = 0; i < nav.Length; i++)
             {
                 nav[i].BackColor = i == page ? Theme.Accent : Theme.Side;
@@ -216,7 +220,10 @@ namespace FunStudioTool
             }
             if (page == 1 && !txLoaded) { txLoaded = true; BeginInvoke((Action)(async () => await txPage.LoadAsync())); }
             if (page == 2) toolsPage.Fill();
+            if (page == 0 && !externalPrint && !txPrintLoaded) { txPrintLoaded = true; Later(async () => await txPrintPage.LoadAsync()); }
         }
+
+        void Later(Action a) { if (IsHandleCreated) BeginInvoke(a); else Shown += (s, e) => BeginInvoke(a); }
 
         void UpdateSideInfo()
         {
@@ -226,7 +233,7 @@ namespace FunStudioTool
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (keyData == (Keys.Control | Keys.V) && printPage.Visible && !(ActiveControl is TextBoxBase) && !(ActiveControl is NumericUpDown))
+            if (keyData == (Keys.Control | Keys.V) && printPage.Visible && externalPrint && !(ActiveControl is TextBoxBase) && !(ActiveControl is NumericUpDown))
             {
                 printPage.Paste();
                 return true;
@@ -244,11 +251,11 @@ namespace FunStudioTool
             f.Shown += async (s, e) =>
             {
                 if (images.Length > 0) f.PrintPageForTest.AddFiles(images, 0);
-                for (int page = 0; page < 3; page++)
+                for (int page = -1; page < 3; page++)
                 {
                     f.ShowPageForTest(page);
-                    await System.Threading.Tasks.Task.Delay(page == 1 ? 4000 : 1500);
-                    using (var bmp = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height)); bmp.Save(System.IO.Path.Combine(dir, "page" + page + ".png")); }
+                    await System.Threading.Tasks.Task.Delay(page >= 0 && page <= 1 ? 4000 : 1500);
+                    using (var bmp = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height)); bmp.Save(System.IO.Path.Combine(dir, page < 0 ? "page0-ext.png" : "page" + page + ".png")); }
                 }
                 f.Close();
             };

@@ -25,41 +25,43 @@ namespace FunStudioTool
         readonly Label lblPreview = new Label { Dock = DockStyle.Bottom, Height = 30, ForeColor = Theme.Muted, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft };
         readonly Button btnPrint = Theme.Btn("IN NGAY", Theme.Accent);
         readonly Label lblResult = new Label { AutoSize = false, Width = 320, Height = 60, Font = Theme.Small, ForeColor = Theme.Muted, Margin = new Padding(0, 8, 0, 0) };
-        readonly TableLayoutPanel zoneTable = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 200, ColumnCount = 2, RowCount = 1, BackColor = Theme.Card, Padding = new Padding(0, 10, 0, 0) };
-        readonly DbImageBrowser browser = new DbImageBrowser { Dock = DockStyle.Fill };
+        readonly TableLayoutPanel zoneTable = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Theme.Card };
         readonly Timer debounce = new Timer { Interval = 120 };
         List<LayoutInfo> layouts = new List<LayoutInfo>();
         bool updating, busy;
         public Action<string> Status = s => { };
+        public Action Back;
 
         public PrintPage()
         {
             BackColor = Theme.Bg; Padding = new Padding(24, 20, 24, 20); Font = Theme.Font;
 
             var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 70, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-            header.Controls.Add(Theme.Title("In ảnh", Theme.H1));
-            header.Controls.Add(Theme.Hint("Chọn giao dịch, bấm vào ảnh in để đưa vào bản in, kiểm tra xem trước rồi bấm In. Ảnh ngoài: kéo thả vào ô bên dưới hoặc Ctrl+V."));
+            var titleRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+            var btnBack = Theme.Btn("←  In ảnh giao dịch", null); btnBack.Margin = new Padding(0, 0, 14, 0);
+            btnBack.Click += (s, e) => Back?.Invoke();
+            titleRow.Controls.Add(btnBack); titleRow.Controls.Add(Theme.Title("In ảnh ngoài", Theme.H1));
+            header.Controls.Add(titleRow);
+            header.Controls.Add(Theme.Hint("Chọn, kéo thả hoặc dán ảnh (Ctrl+V), chọn khổ giấy rồi bấm In. Ảnh đi qua BE như một bản in bình thường."));
 
             var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Padding = new Padding(0, 6, 0, 0) };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 400));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 320));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 380));
 
             // Cột 1: ảnh nguồn
             var srcCard = new Card { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 14, 0) };
-            zoneTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            zoneTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            zoneTable.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            zoneTable.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
             for (int i = 0; i < 2; i++)
             {
                 int slot = i;
-                zones[i].Compact = true; zones[i].Dock = DockStyle.Fill; zones[i].Margin = new Padding(i == 0 ? 0 : 5, 0, i == 0 ? 5 : 0, 0);
+                zones[i].Dock = DockStyle.Fill; zones[i].Margin = new Padding(0, 0, 0, 10);
                 zones[i].FilesDropped += files => AddFiles(files, slot);
                 zones[i].Cleared += () => { if (slot == 0) MoveRightToLeft(); RefreshAll(slot == 0); };
-                zoneTable.Controls.Add(zones[i], i, 0);
+                zoneTable.Controls.Add(zones[i], 0, i);
             }
-            var srcTitle = new Label { Text = "1 · Chọn ảnh giao dịch", Font = Theme.H2, Dock = DockStyle.Top, Height = 32 };
-            browser.ImagePicked += OnDbPicked;
-            srcCard.Controls.Add(browser);
+            var srcTitle = new Label { Text = "1 · Ảnh cần in", Font = Theme.H2, Dock = DockStyle.Top, Height = 32 };
             srcCard.Controls.Add(zoneTable);
             srcCard.Controls.Add(srcTitle);
 
@@ -132,7 +134,7 @@ namespace FunStudioTool
             AllowDrop = true;
             DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
             DragDrop += (s, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] f) AddFiles(f, 0); };
-            Load += async (s, e) => { RefreshAll(true); await browser.LoadList(); };
+            Load += (s, e) => RefreshAll(true);
         }
 
         static Label Field(string text) => new Label { Text = text, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
@@ -152,19 +154,6 @@ namespace FunStudioTool
                 catch (Exception ex) { MessageBox.Show(this, "Không mở được ảnh " + imgs[i] + "\r\n" + ex.Message, "In ảnh"); }
             }
             RefreshAll(target == 0);
-        }
-
-        void OnDbPicked(string path, long layoutId, int frameId)
-        {
-            // Ảnh in của giao dịch: chọn sẵn khổ + layout của giao dịch (FrameId 1 = 2x6, 2 = 4x6)
-            if (frameId == 1 || frameId == 2) segSize.SetSelected(frameId == 1 ? 0 : 1);
-            int target = Is2x6 && zones[0].Image != null && zones[1].Image == null ? 1 : 0;
-            AddFiles(new[] { path }, target);
-            if (layoutId > 0)
-            {
-                int idx = layouts.FindIndex(l => l.Id == layoutId);
-                if (idx >= 0) cboLayout.SelectedIndex = idx;
-            }
         }
 
         public void Paste()
@@ -189,11 +178,10 @@ namespace FunStudioTool
         void RefreshAll(bool reloadLayouts)
         {
             zones[0].Caption = Is2x6 ? "Dải trái" : "Ảnh in";
-            zones[1].Caption = "Dải phải";
+            zones[1].Caption = "Dải phải (để trống = giống dải trái)";
             zones[1].Visible = Is2x6;
-            zoneTable.ColumnStyles[0].Width = Is2x6 ? 50 : 100;
-            zoneTable.ColumnStyles[1].Width = Is2x6 ? 50 : 0;
-            zones[0].Margin = new Padding(0, 0, Is2x6 ? 5 : 0, 0);
+            zoneTable.RowStyles[0].Height = Is2x6 ? 50 : 100;
+            zoneTable.RowStyles[1].Height = Is2x6 ? 50 : 0;
             zones[0].Invalidate();
             if (reloadLayouts) LoadLayouts();
             Schedule();
