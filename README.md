@@ -32,3 +32,13 @@ Lần đầu tool tự tìm thư mục BE (có `Web.config`) ở `D:\FunStudio\d
 Log ghi ở `<thư mục cha của FolderImage>\Logs\process-api.log`.
 
 Mật khẩu đăng nhập của tool nằm trong file script: chỉ để repo ở chế độ private.
+
+## FunStudioTool.exe (app Windows)
+
+Ứng dụng có giao diện, thay cho chạy script PowerShell. Tải `release/FunStudioTool.exe` về máy booth rồi mở, không cần cài thêm (.NET Framework 4.8 có sẵn trên Windows 10/11).
+
+- **In ảnh**: chọn / kéo thả / Ctrl+V ảnh, khổ 2x6 hoặc 4x6, chọn layout, cắt cho vừa hoặc giữ cả ảnh, phóng to 90-130%, số bản, in mờ. In qua BE (`api/print/printimage`).
+- **Đẩy lại giao dịch**: lọc theo trạng thái / ngày, tick nhiều giao dịch rồi bấm *Tự xử lý* (đủ file thì đẩy, thiếu ảnh thì gen lại rồi đẩy), *Chỉ đẩy lại*, *Gen lại + đẩy*, *Đẩy ảnh gốc selfbooth*, *In lại*. Cảnh báo khi ApiUrl của BE trỏ sai server.
+- **Công cụ**: Chạy lại cam, IIS reset (hỏi quyền admin), cài đặt địa chỉ BE / thư mục BE.
+
+Đọc cấu hình từ `D:\FunStudio\deploy\be-photobooth-deploy\Web.config`, dùng `System.Data.SQLite.dll` có sẵn trên máy (bản x86 ở `D:\Work\PhotoBooth\Data`). Build: `dotnet build FunStudioTool -c Release`.
