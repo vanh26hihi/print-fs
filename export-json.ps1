@@ -164,13 +164,19 @@ function Send-ToPrintAPI {
     )
 
     try {
-        $body = @{
-            transactionId = $transactionId
-            layoutId      = $layoutId
-            numberOfImage = $numberOfImage
+        # Same body as BE FunStudioUpdate PrintingForm: 2x6 layouts (1, 12, 13, 14) send numberOfImage / 2
+        $layoutNumber = [int]$layoutId
+        $is2x6 = @(1, 12, 13, 14) -contains $layoutNumber
+        if ($is2x6 -and $numberOfImage -eq 1) {
+            [System.Windows.Forms.MessageBox]::Show("Khung 2x6 toi thieu phai in 2 anh", "Error") | Out-Null
+            return
         }
-
-        $json = $body | ConvertTo-Json -Depth 3
+        if ($is2x6 -and ($numberOfImage % 2) -ne 0) {
+            [System.Windows.Forms.MessageBox]::Show("Khung 2x6 chi in so anh chan", "Error") | Out-Null
+            return
+        }
+        $sendNumber = if ($is2x6) { [int]($numberOfImage / 2) } else { $numberOfImage }
+        $json = "{""transactionId"":""$transactionId"",""layoutId"":$layoutNumber,""themeDetailId"":1,""filterId"":1,""AmountLoaded"":0,""numberOfImage"":$sendNumber,""index"":0}"
         $waitForm = Show-WaitForm -text "Sending to printer...`r`nPlease wait."
         try {
             $null = Invoke-RestMethod -Uri $apiUrl -Method POST -Body $json -ContentType "application/json"

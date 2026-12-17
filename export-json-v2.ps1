@@ -1031,7 +1031,10 @@ function Send-ToPrintAPI([string]$transactionId, [int]$numberOfImage) {
     $row = Get-TransactionRow $transactionId
     if ($null -eq $row) { [System.Windows.Forms.MessageBox]::Show("Transaction not found!", "Error") | Out-Null; return }
     $isPrintingMatte = ConvertTo-Bool $row.IsPrintingMatte
-    $body = [ordered]@{ transactionId = $transactionId; layoutId = [int64](ConvertTo-Int $row.LayoutId); numberOfImage = $numberOfImage; isPrintingMatte = $isPrintingMatte }
+    # Giống BE FunStudioUpdate PrintingForm: khung 2x6 (layout 1, 12, 13, 14) gửi numberOfImage / 2, không gửi isPrintingMatte
+    $layoutNumber = [int64](ConvertTo-Int $row.LayoutId)
+    $is2x6 = @(1, 12, 13, 14) -contains $layoutNumber
+    $body = [ordered]@{ transactionId = $transactionId; layoutId = $layoutNumber; themeDetailId = 1; filterId = 1; AmountLoaded = 0; numberOfImage = $numberOfImage; index = 0 }
 
     if (ConvertTo-Bool $row.IsSelfBooth) {
         $items = @(); $index = 0
@@ -1051,6 +1054,9 @@ function Send-ToPrintAPI([string]$transactionId, [int]$numberOfImage) {
         $body.photoPackageLayoutThemes = $items
     }
     else {
+        if ($is2x6 -and $numberOfImage -eq 1) { [System.Windows.Forms.MessageBox]::Show("Khung 2x6 tối thiểu phải in 2 ảnh", "Error") | Out-Null; return }
+        if ($is2x6 -and ($numberOfImage % 2) -ne 0) { [System.Windows.Forms.MessageBox]::Show("Khung 2x6 chỉ in số ảnh chẵn", "Error") | Out-Null; return }
+        if ($is2x6) { $body.numberOfImage = [int]($numberOfImage / 2) }
         $answer = [System.Windows.Forms.MessageBox]::Show("In $numberOfImage bản giao dịch $($row.Code)?", "In", 'YesNo', 'Question')
         if ($answer -ne 'Yes') { return }
     }
