@@ -2177,7 +2177,7 @@ function Get-TransactionJson {
             $index = $reader.GetOrdinal($name)
             $value = $reader.GetValue($index)
 
-            if ($value -eq [DBNull]::Value -or $null -eq $value) {
+            if ($value -is [DBNull] -or $null -eq $value) {
                 return $defaultValue
             }
 
@@ -2224,7 +2224,7 @@ function Get-TransactionJson {
 
         $value = Get-DbValue -reader $reader -name $name -defaultValue ""
 
-        if ($null -eq $value -or $value -eq [DBNull]::Value) {
+        if ($null -eq $value -or $value -is [DBNull]) {
             return ""
         }
 
@@ -2236,7 +2236,7 @@ function Get-TransactionJson {
 
         $value = Get-DbValue -reader $reader -name $name -defaultValue "string"
 
-        if ($null -eq $value -or $value -eq [DBNull]::Value) {
+        if ($null -eq $value -or $value -is [DBNull]) {
             return "string"
         }
 
@@ -2254,7 +2254,7 @@ function Get-TransactionJson {
 
         $value = Get-DbValue -reader $reader -name $name -defaultValue $defaultValue
 
-        if ($null -eq $value -or $value -eq [DBNull]::Value -or $value -eq '') {
+        if ($null -eq $value -or $value -is [DBNull] -or ($value -is [string] -and $value -eq '')) {
             return $defaultValue
         }
 
@@ -2397,8 +2397,8 @@ WHERE TransactionId = @id
         # SQLite may return INTEGER columns as Int64; normalize numerically.
         isFile = ((Get-DbInt -reader $reader -name "IsFile" -defaultValue 0) -ne 0)
 
-        # Required default: true
-        isVideo = $true
+        # 1 = Countdown c?? video
+        isVideo = ((Get-DbInt -reader $reader -name "CaptureMode" -defaultValue 0) -eq 1)
 
         # Use an empty string when missing.
         voucherCode = Get-DbStringOrEmpty -reader $reader -name "VoucherCode"
@@ -2412,27 +2412,22 @@ WHERE TransactionId = @id
         discount = Get-DbDecimal -reader $reader -name "Discount" -defaultValue 0
         deposit = Get-DbDecimal -reader $reader -name "Deposit" -defaultValue 0
 
-        # Use "string" when missing.
-        pinCode = Get-DbStringOrString -reader $reader -name "Pincode"
+        pinCode = Get-DbStringOrEmpty -reader $reader -name "Pincode"
 
         refundAmount = Get-DbDecimal -reader $reader -name "RefundAmount" -defaultValue 0
 
-        # Use "string" when missing.
-        refundReason = Get-DbStringOrString -reader $reader -name "RefundReason"
+        refundReason = Get-DbStringOrEmpty -reader $reader -name "RefundReason"
 
         # IsConfirmPolicy = 1 means true.
         isConfirmPolicy = Get-DbBool -reader $reader -name "IsConfirmPolicy" -defaultValue $false
 
-        # Required default: true.
-        isSelfBooth = $true
+        isSelfBooth = Get-DbBool -reader $reader -name "IsSelfBooth" -defaultValue $false
 
         listSticker = $listSticker
         listImages = $listImages
 
-        # Required defaults.
-        isAiFlow = $true
-        promptTemplateId = 0
-        pinCodeDownload = "string"
+        promptTemplateId = Get-DbInt -reader $reader -name "PromptTemplateId" -defaultValue 0
+        pinCodeDownload = Get-DbStringOrEmpty -reader $reader -name "PinCodeDownload"
     }
 
     $reader.Close()
