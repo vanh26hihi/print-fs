@@ -2428,6 +2428,8 @@ WHERE TransactionId = @id
 
         promptTemplateId = Get-DbInt -reader $reader -name "PromptTemplateId" -defaultValue 0
         pinCodeDownload = Get-DbStringOrEmpty -reader $reader -name "PinCodeDownload"
+        isLinkTransactionToZMA = Get-DbBool -reader $reader -name "IsLinkTransactionToZMA" -defaultValue $false
+        CustomerPhoneNumber = Get-DbStringOrEmpty -reader $reader -name "CustomerPhoneNumber"
     }
 
     $reader.Close()
