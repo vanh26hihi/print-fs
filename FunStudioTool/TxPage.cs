@@ -24,7 +24,7 @@ namespace FunStudioTool
             ("Đã đồng bộ", " AND t.Status = 4"),
             ("Selfbooth", " AND t.IsSelfBooth = 1"),
             ("Đếm ngược thiếu video", " AND t.CaptureMode = 1"),
-            ("PurchaseDuration / EditDuration = 0", "MISSING"),
+            ("Duration = 0 / trống", "MISSING"),
             ("Trùng mã giao dịch", " AND t.Code IN (SELECT Code FROM Transactions WHERE IFNULL(Code, '') <> '' GROUP BY Code HAVING COUNT(*) > 1)"),
             ("Ảnh gốc selfbooth lỗi", " AND EXISTS (SELECT 1 FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3))"),
         };
@@ -108,7 +108,7 @@ namespace FunStudioTool
             menu.Items.Add("Gen lại ảnh + đẩy", null, async (s, e) => await BatchAsync("Regen"));
             menu.Items.Add("Gen lại video đếm ngược", null, async (s, e) => await BatchAsync("Video"));
             menu.Items.Add("Sửa mã giao dịch trùng (001 → 0001)", null, async (s, e) => await RenameAsync());
-            menu.Items.Add("Sửa PurchaseDuration / EditDuration = 0 thành 1", null, async (s, e) => await FillAsync());
+            menu.Items.Add("Sửa Duration = 0 / trống thành 1", null, async (s, e) => await FillAsync());
             menu.Items.Add("Đẩy lại ảnh gốc selfbooth", null, async (s, e) => await RawAsync());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("In lại giao dịch đang chọn", null, async (s, e) => await PrintAsync());
@@ -276,7 +276,7 @@ namespace FunStudioTool
                     var raw = Db.TableExists("UploadTransactionQueues")
                         ? ", (SELECT COUNT(*) FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id) AS RawTotal, (SELECT COUNT(*) FROM UploadTransactionQueues q WHERE q.TransactionId = t.Id AND q.Status IN (1, 3)) AS RawBad"
                         : ", 0 AS RawTotal, 0 AS RawBad";
-                    rows = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.CaptureMode, t.CreatedTime, t.PurchaseDuration, t.EditDuration{raw} FROM Transactions t{where} ORDER BY t.RecordAt DESC LIMIT 5000", p.ToArray());
+                    rows = Db.Query($"SELECT t.Id, t.Code, t.RecordAt, t.LayoutId, t.FrameId, t.Status, t.IsSelfBooth, t.CaptureMode, t.CreatedTime, t.PurchaseDuration, t.CaptureDuration, t.EditDuration{raw} FROM Transactions t{where} ORDER BY t.RecordAt DESC LIMIT 5000", p.ToArray());
                     foreach (var r in rows) r["Mp4Missing"] = V.Int(r["CaptureMode"]) == 1 && Tx.Mp4Missing(V.Str(r["Id"]));
                     if (onlyMissingVideo) rows = rows.Where(r => (bool)r["Mp4Missing"]).ToList();
                     d = Tx.DuplicateCodes();
@@ -308,7 +308,7 @@ namespace FunStudioTool
                 var note = new List<string>();
                 bool dup = dups.Contains(V.Str(r["Code"]));
                 if (dup) note.Add("⚠ Trùng mã");
-                if (Tx.MissingData(r)) note.Add("⚠ Duration = 0");
+                if (Tx.MissingData(r)) note.Add("⚠ Duration = 0 / trống");
                 if (V.Bool(r["IsSelfBooth"])) note.Add("Selfbooth");
                 if (V.Int(r["CaptureMode"]) == 1) note.Add((bool)r["Mp4Missing"] ? "⚠ Thiếu video" : "Video");
                 int rawTotal = V.Int(r["RawTotal"]), rawBad = V.Int(r["RawBad"]);
@@ -523,7 +523,7 @@ namespace FunStudioTool
             var plans = new List<FillPlan>();
             await Task.Run(() => { foreach (var id in ids) { var pl = Tx.PlanFill(id); if (pl != null) plans.Add(pl); } });
             var ok = plans;
-            if (ok.Count == 0) { MessageBox.Show(this, "Các giao dịch đã chọn không có PurchaseDuration / EditDuration = 0 (hoặc đã đồng bộ).", "Sửa Duration"); return; }
+            if (ok.Count == 0) { MessageBox.Show(this, "Các giao dịch đã chọn không có Purchase / Capture / EditDuration = 0 hoặc trống (hoặc đã đồng bộ).", "Sửa Duration"); return; }
             var text = string.Join("\r\n", ok.Take(15).Select(x => x.Text)) + (ok.Count > 15 ? $"\r\n... và {ok.Count - 15} giao dịch nữa" : "");
             if (MessageBox.Show(this, $"Sửa {ok.Count} giao dịch (sửa DB local: Duration 0 -> 1, Status = 1 để service BE đẩy lại)?\r\n\r\n{text}", "Sửa Duration = 0", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             int done = 0;

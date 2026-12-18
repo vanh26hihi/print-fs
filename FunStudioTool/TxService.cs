@@ -454,10 +454,10 @@ namespace FunStudioTool
         // Làm đúng việc chẩn đoán gợi ý. Ảnh gốc chỉ đưa về Pending, người gọi gọi BE upload-image 1 lần.
         public static Outcome AutoFix(string id, CancellationToken ct, Action<string> status)
         {
-            // PurchaseDuration / EditDuration = 0: sửa thành 1, Status -> 1
+            // Purchase / Capture / EditDuration = 0 hoặc trống: sửa thành 1, Status -> 1
             string filled = "";
             var fp = PlanFill(id);
-            if (fp != null && ApplyFill(fp)) filled = $"sửa {string.Join(", ", fp.Changes.Select(c => c.Col + " 0 -> 1"))}, Status -> 1  |  ";
+            if (fp != null && ApplyFill(fp)) filled = $"sửa {string.Join(", ", fp.Changes.Select(c => c.Col + " " + (V.Has(c.Old) ? V.Str(c.Old) : "trống") + " -> 1"))}, Status -> 1  |  ";
             var d = Diagnose(id);
             var r = new Outcome { Ok = true, Message = d.Summary };
             string renamed = "";
