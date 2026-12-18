@@ -415,9 +415,9 @@ namespace FunStudioTool
             if (ids.Count == 0) { MessageBox.Show(this, "Tick hoặc chọn ít nhất 1 giao dịch.", "Chưa chọn"); return; }
             var title = mode == "Auto" ? "Tự xử lý" : mode == "Push" ? "Chỉ đẩy lại lên Admin" : mode == "Video" ? "Gen lại video đếm ngược" : "Gen lại ảnh + đẩy lên Admin";
             var extra = mode == "Auto" ? "\r\n- Đủ file thì đẩy, thiếu ảnh thì gen lại rồi đẩy, không xử lý được thì bỏ qua và ghi lý do.\r\n- Selfbooth: ảnh gốc lỗi / kẹt được đẩy lại." : "";
-            if (mode == "Auto") extra += "\r\n- Mã giao dịch trùng: đổi thành nhiều số 0 hơn (001 -> 0001) rồi mới đẩy.\r\n- Chụp đếm ngược thiếu video: gen lại video.";
+            if (mode == "Auto") extra += "\r\n- Duration = 0 / trống: sửa cả loạt thành 1 trước rồi mới đẩy.\r\n- Mã giao dịch trùng: đổi thành nhiều số 0 hơn (001 -> 0001) rồi mới đẩy.\r\n- Chụp đếm ngược thiếu video: gen lại video.";
             if (mode == "Video") extra = "\r\n- Chỉ làm giao dịch chụp đếm ngược chưa có {id}.mp4 và còn đủ file .avi.\r\n- Mỗi video BE gen ở nền, chờ tối đa 5 phút.";
-            else extra += "\r\n- Bỏ qua giao dịch đã lên Admin.\r\n- Giao dịch video chờ BE gen video tối đa 3 phút.";
+            else extra += "\r\n- Bỏ qua giao dịch đã lên Admin.\r\n- Giao dịch video: gửi lệnh rồi đi tiếp, cuối lượt chờ chung BE gen video tối đa 3 phút.";
             if (mode == "Push") extra += "\r\n- Thiếu ảnh .png thì bỏ qua (dùng Gen lại + đẩy).";
             if (MessageBox.Show(this, $"{title} cho {ids.Count} giao dịch?{extra}", title, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             if (!ConfirmApiUrl()) return;
@@ -426,8 +426,21 @@ namespace FunStudioTool
             SetBusy(true, ids.Count);
             Log.Ui($"===== {title}: {ids.Count} giao dịch =====");
             int ok = 0, fail = 0, skip = 0, raw = 0;
+            var pending = new List<string>(); var filledIds = new HashSet<string>();
             await Task.Run(() =>
             {
+                // Sửa Duration = 0 / trống cho cả loạt trước (chỉ sửa DB local), rồi mới đẩy
+                if (mode == "Auto")
+                {
+                    int filled = 0;
+                    Ui(() => Status($"Đang sửa Duration = 0 / trống cho {ids.Count} giao dịch..."));
+                    foreach (var fid in ids)
+                    {
+                        try { var fp = Tx.PlanFill(fid); if (fp != null && Tx.ApplyFill(fp)) { filled++; filledIds.Add(fid); } }
+                        catch (Exception ex) { Log.Ui($"  Sửa Duration {fid} lỗi: {ex.Message}"); }
+                    }
+                    Log.Ui($"  Đã sửa Duration cho {filled} giao dịch.");
+                }
                 for (int i = 0; i < ids.Count; i++)
                 {
                     if (ct.IsCancellationRequested) { Log.Ui("Đã dừng theo yêu cầu."); break; }
@@ -436,8 +449,8 @@ namespace FunStudioTool
                     try
                     {
                         Outcome o;
-                        if (mode == "Auto") { o = Tx.AutoFix(id, ct, s => Ui(() => Status(s))); raw += o.RawReset; }
-                        else if (mode == "Push") o = Tx.Push(id, ct, s => Ui(() => Status(s)));
+                        if (mode == "Auto") { o = Tx.AutoFix(id, ct, s => Ui(() => Status(s)), false, false, filledIds.Contains(id)); raw += o.RawReset; }
+                        else if (mode == "Push") o = Tx.Push(id, ct, s => Ui(() => Status(s)), false);
                         else if (mode == "Video")
                         {
                             var row = Tx.GetRow(id);
@@ -451,14 +464,32 @@ namespace FunStudioTool
                             {
                                 o = Tx.Regen(id);
                                 Log.Ui($"  [{n}] {id} gen ảnh: {o.Message}");
-                                if (o.Ok) o = Tx.Push(id, ct, s => Ui(() => Status(s)));
+                                if (o.Ok) o = Tx.Push(id, ct, s => Ui(() => Status(s)), false);
                             }
                         }
                         Log.Ui($"  [{n}] {id}: {o.Message}");
-                        if (o.Skipped) skip++; else if (o.Ok) ok++; else fail++;
+                        if (o.Pending) pending.Add(id); else if (o.Skipped) skip++; else if (o.Ok) ok++; else fail++;
                     }
                     catch (Exception ex) { fail++; Log.Ui($"  [{n}] {id} LỖI: {ex.Message}"); }
                     int done = n; Ui(() => { progress.Value = Math.Min(progress.Maximum, done); lblStatus.Text = $"Đã xử lý giao dịch {done}/{ids.Count}  ·  {ok} thành công, {fail} lỗi, {skip} bỏ qua"; });
+                }
+                // Chờ chung các giao dịch video BE đang gen ở nền (tối đa 3 phút cho cả loạt)
+                if (pending.Count > 0)
+                {
+                    var deadline = DateTime.Now.AddMinutes(3);
+                    var left = new List<string>(pending);
+                    while (left.Count > 0 && DateTime.Now < deadline && !ct.IsCancellationRequested)
+                    {
+                        foreach (var pid in left.ToList())
+                        {
+                            var pr = Tx.GetRow(pid);
+                            if (pr != null && V.Int(pr["Status"]) == 4) { left.Remove(pid); ok++; Log.Ui($"  {pid}: video đã gen xong, đã lên Admin."); }
+                        }
+                        int l = left.Count;
+                        Ui(() => { lblStatus.Text = $"Đang chờ BE gen video và đẩy: còn {l}/{pending.Count} (tối đa tới {deadline:HH:mm:ss})  ·  {ok} thành công, {fail} lỗi, {skip} bỏ qua"; });
+                        if (left.Count > 0) ct.WaitHandle.WaitOne(3000);
+                    }
+                    foreach (var pid in left) { fail++; Log.Ui($"  {pid}: BE chưa gen xong video / chưa lên Admin sau 3 phút. Bấm Upload lại sau."); }
                 }
                 if (raw > 0) { var up = Tx.UploadQueue(); Log.Ui($"  Đẩy {raw} ảnh gốc selfbooth: upload-image -> {up.Code}"); }
             });

@@ -9,7 +9,7 @@ namespace FunStudioTool
 {
     public class Outcome
     {
-        public bool Ok, Skipped, DuplicateCode; public string Message = ""; public int Status; public int RawReset;
+        public bool Ok, Skipped, DuplicateCode, Pending; public string Message = ""; public int Status; public int RawReset;
         public List<string> Notes = new List<string>(); public ApiResult Result;
     }
 
@@ -307,7 +307,7 @@ namespace FunStudioTool
             return row;
         }
 
-        public static Outcome Push(string id, CancellationToken ct, Action<string> status = null)
+        public static Outcome Push(string id, CancellationToken ct, Action<string> status = null, bool waitVideo = true)
         {
             var b = Build(id, "ProcessVideo");
             if (b == null) return new Outcome { Skipped = true, Message = "Không tìm thấy giao dịch." };
@@ -325,6 +325,9 @@ namespace FunStudioTool
             var res = Call("ProcessVideo", b.Json);
             if (!res.Ok) return new Outcome { Message = $"processvideo lỗi {res.Code}: {res.Body}", Result = res, Notes = b.Notes };
             var after = GetRow(id);
+            // Video: BE gen video ở nền rồi mới đẩy. Chạy cả loạt thì không chờ từng cái, người gọi chờ chung cuối lượt.
+            if (!waitVideo && after != null && V.Int(after["Status"]) != 4 && V.Int(after["CaptureMode"]) == 1)
+                return new Outcome { Ok = true, Pending = true, Status = V.Int(after["Status"]), Result = res, Notes = b.Notes, Message = "Đã gửi, BE đang gen video ở nền." };
             if (after != null && V.Int(after["Status"]) != 4 && V.Int(after["CaptureMode"]) == 1) after = WaitSynced(id, 180, ct, status);
             int st = after == null ? 0 : V.Int(after["Status"]);
             var newLog = st == 4 ? "" : BeLogSince(logOff);
@@ -452,11 +455,12 @@ namespace FunStudioTool
         }
 
         // Làm đúng việc chẩn đoán gợi ý. Ảnh gốc chỉ đưa về Pending, người gọi gọi BE upload-image 1 lần.
-        public static Outcome AutoFix(string id, CancellationToken ct, Action<string> status)
+        public static Outcome AutoFix(string id, CancellationToken ct, Action<string> status, bool waitVideo = true, bool fill = true, bool wasFilled = false)
         {
             // Purchase / Capture / EditDuration = 0 hoặc trống: sửa thành 1, Status -> 1
             string filled = "";
-            var fp = PlanFill(id);
+            var fp = fill ? PlanFill(id) : null;
+            if (wasFilled) filled = "đã sửa Duration, Status -> 1  |  ";
             if (fp != null && ApplyFill(fp)) filled = $"sửa {string.Join(", ", fp.Changes.Select(c => c.Col + " " + (V.Has(c.Old) ? V.Str(c.Old) : "trống") + " -> 1"))}, Status -> 1  |  ";
             var d = Diagnose(id);
             var r = new Outcome { Ok = true, Message = d.Summary };
@@ -470,15 +474,16 @@ namespace FunStudioTool
                     if (filled != "") { r.Ok = true; r.Message = "Service BE sẽ tự đẩy lại (giao dịch tạo trong 5 ngày gần nhất). Chưa đẩy ảnh được: " + d.Summary; }
                     else { r.Ok = false; r.Skipped = true; r.Message = "Không xử lý được: " + d.Summary; }
                     break;
-                case "Push": r = Push(id, ct, status); break;
+                case "Push": r = Push(id, ct, status, waitVideo); break;
                 case "RegenPush":
                     var regen = Regen(id);
-                    r = regen.Ok ? Push(id, ct, status) : regen;
+                    r = regen.Ok ? Push(id, ct, status, waitVideo) : regen;
                     var pm = r.Message;
                     if (regen.Ok && r.Skipped && pm.StartsWith("Thiếu file")) pm = "processimage trả OK nhưng BE vẫn chưa tạo đủ file. Xem log BE.";
                     r.Message = $"gen ảnh: {regen.Message}  ->  {pm}";
                     break;
             }
+            if (r.Pending) { r.Message = filled + renamed + r.Message; return r; }
             if (r.DuplicateCode && renamed == "")
             {
                 var code = RenameCode(id);
